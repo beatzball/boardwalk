@@ -42,7 +42,7 @@ Node 24 (see `.nvmrc`) and npm:
 npm ci            # install exactly the committed lockfile
 npm run dev       # the dev server, on http://127.0.0.1:3000
 npm run build     # the Nitro server, in dist/server/
-npm run preview   # serve that build
+npm run preview   # serve that build on 127.0.0.1:3000; PORT=<n> moves it
 npm test          # build, typecheck, unit tests, and the loopback test
 ```
 

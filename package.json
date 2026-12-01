@@ -12,7 +12,7 @@
   "scripts": {
     "dev": "HOST=127.0.0.1 litro dev",
     "build": "litro build",
-    "preview": "NITRO_HOST=127.0.0.1 litro preview",
+    "preview": "NITRO_HOST=127.0.0.1 node dist/server/server/index.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && npm run typecheck && vitest run"
   },

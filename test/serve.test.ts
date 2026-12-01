@@ -19,6 +19,7 @@
  * Needs `npm run build` first for the built server; `npm test` does that.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -74,17 +75,26 @@ function tryConnect(host: string, port: number): Promise<string> {
 const children: ChildProcess[] = [];
 
 /**
- * Start `npm run <script> -- --port <port>` in its own process group, so the
- * whole tree (npm, litro, nitro, the dev worker) can be stopped at once.
+ * Start `npm run <script>` on <port> in its own process group, so the whole
+ * tree (npm, litro, nitro, the dev worker) can be stopped at once.
  */
-function startScript(script: string, port: number): { child: ChildProcess; output: () => string } {
+function startScript(script: 'dev' | 'preview', port: number): { child: ChildProcess; output: () => string } {
   let output = '';
-  const child = spawn('npm', ['run', script, '--', '--port', String(port)], {
+  // `dev` is litro's CLI, which takes --port. `preview` is nitro's own entry,
+  // which takes no flags and reads PORT.
+  const args = script === 'dev' ? ['run', script, '--', '--port', String(port)] : ['run', script];
+  const child = spawn('npm', args, {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     // PORT and HOST from the caller's shell must not decide the outcome: the
-    // script sets the host itself, and the port is passed as a flag.
-    env: { ...process.env, PORT: undefined, HOST: undefined, NITRO_HOST: undefined, NITRO_PORT: undefined },
+    // script sets the host itself, and the port is set here, one way per script.
+    env: {
+      ...process.env,
+      PORT: script === 'preview' ? String(port) : undefined,
+      HOST: undefined,
+      NITRO_HOST: undefined,
+      NITRO_PORT: undefined,
+    },
   });
   child.stdout?.on('data', (d) => (output += d));
   child.stderr?.on('data', (d) => (output += d));
@@ -108,7 +118,7 @@ async function waitForPage(
       const res = await fetch(`http://127.0.0.1:${port}/`);
       const body = await res.text();
       if (res.status === 200 && body.includes(PAGE_TEXT)) return body;
-      last = `HTTP ${res.status}`;
+      last = `HTTP ${res.status}: ${body.slice(0, 120)}`;
     } catch (err) {
       last = String((err as Error).cause ?? err);
     }
@@ -165,14 +175,44 @@ describe('the built entry started by hand', () => {
   });
 });
 
+describe('npm run preview with a leftover dist/static/', () => {
+  // `litro preview` serves dist/static/ with its own file server whenever that
+  // directory exists, and that server ignores NITRO_HOST and listens on every
+  // interface. A static build (`litro generate`) leaves one behind. So
+  // `npm run preview` starts nitro's entry itself; this proves a planted
+  // dist/static/ changes nothing.
+  const staticDir = 'dist/static';
+  const planted = !existsSync(staticDir);
+
+  afterEach(() => {
+    if (planted) rmSync(staticDir, { recursive: true, force: true });
+  });
+
+  it('still serves the server-rendered app, on 127.0.0.1 only', async () => {
+    if (planted) {
+      mkdirSync(staticDir, { recursive: true });
+      writeFileSync(`${staticDir}/index.html`, '<h1>planted static page</h1>');
+    }
+    const lan = lanAddress();
+    const port = await freePort();
+    const started = startScript('preview', port);
+
+    const body = await waitForPage(port, started, 30_000);
+    expect(body).toContain(PAGE_TEXT);
+    expect(body).not.toContain('planted static page');
+
+    expect(await tryConnect(lan, port)).toBe('ECONNREFUSED');
+  });
+});
+
 // The order matters: preview first. `litro dev` empties dist/server/ when it
 // starts (nitro prepares its output directory, and dev and build share it), so
 // the built server is gone once the dev case has run.
 describe.each([
   // The built server: what `roost board` will run.
-  { script: 'preview', limitMs: 30_000 },
+  { script: 'preview' as const, limitMs: 30_000 },
   // The dev server: one port, Vite inside it. Its first page is slower.
-  { script: 'dev', limitMs: 75_000 },
+  { script: 'dev' as const, limitMs: 75_000 },
 ])('npm run $script', ({ script, limitMs }) => {
   it('serves the page on 127.0.0.1 and refuses the LAN address', async () => {
     const lan = lanAddress();
