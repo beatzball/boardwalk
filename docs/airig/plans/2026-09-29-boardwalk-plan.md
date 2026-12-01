@@ -4,8 +4,8 @@ First written 2026-09-29 against roost `0.6.1` and litro `0.17.2`. Revised
 2026-12-01 against roost `0.14.2` and litro `0.18.0`: the project was renamed
 to boardwalk, Phase 0 is done, fan-out moved into roost (D3), and the phases
 gained the ideas listed under each. Brought up to date the same day for roost
-`0.15.0`: spawn into a worktree (R4) shipped, fan-out (R9) is designed, and
-its build waits for roost #311.
+`0.15.1`: spawn into a worktree (R4) shipped in 0.15.0, fan-out (R9) is
+designed, and roost #311, which blocked it, is fixed in 0.15.1.
 
 ## 1. Verdict in one paragraph
 
@@ -38,7 +38,7 @@ and asked about like any other extension.
 | Resume, fork, attach | `roost spawn` (and `roost revive` after a crash) | roost |
 | Rename | `/rename` live; for a closed chat, the harness's own rename record | transcripts |
 | Pin, order, unread | the board's store | boardwalk |
-| Dispatch new work | `roost spawn --worktree [--base REF] --cwd DIR`; `roost worktree list` and `remove` | roost R4 (#40, 0.15.0); roost #311 |
+| Dispatch new work | `roost spawn --worktree [--base REF] --cwd DIR`; `roost worktree list` and `remove` | roost R4 (#40, 0.15.0); roost #311 (0.15.1) |
 | Fan-out and best-of-N | `roost fanout new`, `add`, `wait`, `read`, `status`, `list`; the board shows each worker and compares results | roost R9 (#288) |
 | Sign-in status | `claude auth status --json`, `codex login status` | the CLIs |
 | File viewer and attachments | scoped reads (section 5); attachments under XDG state | boardwalk |
@@ -95,7 +95,7 @@ and asked about like any other extension.
 | R6 | `roost send --from LABEL` | an audit trail of who sent what | shipped (#56) |
 | R7 | Turn-over from the transcript | a turn that is over reads as over | shipped (#95, #105) |
 | R8 | `roost close` | end one agent the harness's own way | shipped (#143) |
-| R9 | Fan-out: start N workers, wait for all, read each report | agents run it, so it is roost's job (D3) | designed (#288); build waits for #311 |
+| R9 | Fan-out: start N workers, wait for all, read each report | agents run it, so it is roost's job (D3) | designed (#288); its blocker #311 is fixed (0.15.1) |
 
 R9's design is roost's `docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md`:
 the verbs `roost fanout new|add|done|wait|read|status|list|forget`, a
@@ -103,9 +103,13 @@ manifest per fan-out, a worker is done only when `roost fanout done` runs for
 it (a worker whose turn ends without it reads `idle`), and a worker whose pane
 closes reads `gone`, never in its first 15 seconds.
 
+Fixed on 2026-12-01 in 0.15.1: a send right after a spawn could answer a
+trust dialog that had not drawn yet (#311). `send` now waits for a freshly
+spawned pane and checks again before every key. The board needs roost 0.15.1
+or later from Phase 2 on.
+
 Still open in roost and worth doing before the phase that needs them:
-a send right after a spawn can answer a trust dialog that has not drawn yet
-(#311, P1; blocks dispatch and R9); opencode 2 has no transcript, so its cards
+opencode 2 has no transcript, so its cards
 need its server API (#152); a fresh pane is not listed before its first turn
 (#76); repository and branch per pane (#45); a codex typed by hand from
 Homebrew shares one server (#297).
@@ -190,7 +194,8 @@ bump and changelog inside each feature PR.
 
 R1, R2, R3, R5, R6, R7 and R8 shipped in roost 0.7.0 to 0.10.0, between
 2026-10-21 and 2026-10-24. R4 (#40) shipped in 0.15.0 on 2026-12-01. R9
-(fan-out, #288) is designed and waits for #311. Only Phase 3 needs R9.
+(fan-out, #288) is designed; #311, which blocked it, is fixed in 0.15.1.
+Only Phase 3 needs R9.
 
 ### Phase 1: read-only board
 
@@ -227,7 +232,10 @@ Reply (`roost send`, with the board queue sending one item per turn when the
 pane is `done` or `idle`), stop (`roost answer --key escape`), approve, deny,
 questions and other dialogs (`roost answer`), close (macro, wait, `roost
 close`, with holds for uncommitted changes and a leftover worktree), resume
-and fork (`roost spawn`), rename, pin.
+and fork (`roost spawn`), rename, pin. Resume and fork start a new pane, so a
+reply sent right after must not land in a folder-trust dialog: this phase
+needs roost 0.15.1 or later (#311), and the board sends to a fresh pane only
+through `roost send`, which waits for it.
 
 Also in this phase:
 
@@ -244,8 +252,8 @@ the audit row names the cookie session.
 
 ### Phase 3: dispatch, fan-out and best-of-N
 
-roost first: #311 (a send right after a spawn must not answer a trust dialog
-that has not drawn yet), then R9. R4 is already there. Then the dispatch bar
+roost first: R9. R4 is there (0.15.0), and #311 (a send right after a spawn
+must not answer a trust dialog that has not drawn yet) is fixed in 0.15.1. Then the dispatch bar
 over `roost spawn --worktree`, a directory picker with the allowlist, macros,
 and the fan-out view over `roost fanout status --json` and `roost events`:
 one pill per worker with its live state (`working`, `idle`, `done`, `gone`),
