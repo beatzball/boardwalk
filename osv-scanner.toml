@@ -4,9 +4,16 @@
 # advisory is not listed here and fails the check, which is the point.
 #
 # Fix first. An advisory that a version bump or an npm override can fix is
-# fixed, not listed: fflate GHSA-px8p-9vwx-vf98 (through litro -> satori, which
-# pins fflate 0.7.3 exactly) was fixed by the `fflate` override in
-# package.json, a patch on the same 0.7 line.
+# fixed, not listed. Two overrides in package.json do that today:
+#
+#   - `fflate`: fflate GHSA-px8p-9vwx-vf98 (through litro -> satori, which pins
+#     fflate 0.7.3 exactly). 0.7.5 is a patch on the same 0.7 line.
+#   - `readdir-glob`: minimatch GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4
+#     (through nitropack -> archiver 8.0.0 -> readdir-glob 3.0.0, which asks
+#     for minimatch ^10). readdir-glob 4.0.0 is the same code as 3.0.0; its
+#     package.json alone changed, to minimatch ^11.0.1 and Node >= 20 (compared
+#     file by file on 2026-12-01). With it, minimatch resolves to 11.0.10,
+#     past both fixes. GHSA-g3hv-75wg-m249 was listed below until then.
 #
 # Every entry below says why it cannot be fixed yet, why it does not reach a
 # user, and when to look again. A reason that is not true is worse than no
@@ -16,5 +23,5 @@
 # --- Build tools only: not in the built server ---
 
 [[IgnoredVulns]]
-id = "GHSA-g3hv-75wg-m249" # minimatch 10.2.6 (Medium, CVSS 6.9)
-reason = "Build-time only, never in the built server. The one path is nitropack 2.14.0 (a devDependency) -> archiver 8.0.0 -> readdir-glob 3.0.0 -> minimatch 10.2.6, checked with `npm ls minimatch --all` on 2026-12-01. nitropack imports archiver in one place, the zip step of one cloud deploy preset; this app builds with the node-server preset, and dist/server/ holds no copy of archiver, readdir-glob or minimatch. The fix is minimatch 11.0.1, a major, which readdir-glob 4.0.0 takes; archiver 8.0.0 asks for readdir-glob ^3.0.0, so the fix needs an archiver release or an override across a major in code this app never runs. Revisit when archiver moves to readdir-glob 4, or nitropack to such an archiver."
+id = "GHSA-25mm-r35j-6hgm" # tar 7.5.24 (High, CVSS 7.1), CVE-2026-140252
+reason = "Build-time only, and never loaded. The one path is nitropack 2.14.0 (a devDependency) -> @vercel/nft 1.11.18 -> @mapbox/node-pre-gyp 2.0.3 -> tar 7.5.24, checked with `npm ls tar --all` on 2026-12-01. nft requires node-pre-gyp only to hand its API to the static analysis of traced code; requiring node-pre-gyp loads no tar module (checked through require.cache), and only node-pre-gyp's install, package and testpackage commands require tar, none of which a build runs. dist/server/ holds no copy of tar or node-pre-gyp. The bug is a hang in tar's synchronous stream extraction after a failing entry; nothing here extracts an archive. No fix fits the range node-pre-gyp declares (tar ^7.4.0): the fix is tar 8.0.0, a rewrite with new exports and Node >= 22, released 2026-11-28. tar 7.5.21 predates the bug (introduced in 7.5.22) and has no OSV advisory, but pinning tar back to an older release to quiet this check, in code the build never loads, is not taken. Revisit when node-pre-gyp accepts tar 8, or tar ships a fixed 7.x."
