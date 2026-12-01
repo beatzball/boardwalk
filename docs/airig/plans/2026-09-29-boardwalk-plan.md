@@ -109,9 +109,9 @@ spawned pane and checks again before every key. The board needs roost 0.15.1
 or later from Phase 2 on.
 
 Still open in roost and worth doing before the phase that needs them:
-opencode 2 has no transcript, so its cards
-need its server API (#152); a fresh pane is not listed before its first turn
-(#76); repository and branch per pane (#45); a codex typed by hand from
+a fresh pane has no badge before its first turn (#76), which Phase 2 needs so
+the board can tell a new pane is ready; opencode 2 has no transcript, so its cards
+need its server API (#152); repository and branch per pane (#45); a codex typed by hand from
 Homebrew shares one server (#297).
 
 ### 4.2 In litro (none blocks Phase 1; not filed yet)
@@ -233,9 +233,14 @@ pane is `done` or `idle`), stop (`roost answer --key escape`), approve, deny,
 questions and other dialogs (`roost answer`), close (macro, wait, `roost
 close`, with holds for uncommitted changes and a leftover worktree), resume
 and fork (`roost spawn`), rename, pin. Resume and fork start a new pane, so a
-reply sent right after must not land in a folder-trust dialog: this phase
-needs roost 0.15.1 or later (#311), and the board sends to a fresh pane only
-through `roost send`, which waits for it.
+reply sent right after must not land in a folder-trust dialog. roost 0.15.1
+(#311) makes `send` wait for a new pane to draw, but only for 15 s, and not
+for a command that prints before its harness draws. So the board does not rely
+on that wait alone: its first prompt to a new pane goes on the harness's
+command line where the harness takes one, and any other send to a new pane
+waits until roost reports the pane ready (a badge from the harness's own
+hook; roost #76 would give one at session start). A pane still unready, or
+`blocked`, gets nothing and shows as needing you.
 
 Also in this phase:
 
@@ -252,8 +257,10 @@ the audit row names the cookie session.
 
 ### Phase 3: dispatch, fan-out and best-of-N
 
-roost first: R9. R4 is there (0.15.0), and #311 (a send right after a spawn
-must not answer a trust dialog that has not drawn yet) is fixed in 0.15.1. Then the dispatch bar
+roost first: R9. R4 is there (0.15.0). Dispatch follows Phase 2's rule for a
+new pane: the first prompt on the command line, no send until roost reports
+the pane ready, never on roost's 15 s wait alone (#311 narrowed the race in
+0.15.1; #76 would close it). Then the dispatch bar
 over `roost spawn --worktree`, a directory picker with the allowlist, macros,
 and the fan-out view over `roost fanout status --json` and `roost events`:
 one pill per worker with its live state (`working`, `idle`, `done`, `gone`),
