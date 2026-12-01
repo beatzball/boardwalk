@@ -31,9 +31,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # .nvmrc is the one place the Node version is written, so a developer's
+      # machine and CI cannot drift apart.
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.nvmrc'
+          cache: npm
       - name: node version
         run: node --version
       # The scripts are bash. shellcheck ships on the Ubuntu runner; once is
@@ -48,17 +51,38 @@ jobs:
       # The tree that is actually here, not a fixture. AGENTS.md section 1.
       - name: leak-scan
         run: scripts/leak-scan
-      # The Node half arrives with the first code pull request. Until then
-      # there is no package.json, and saying so beats a green step that ran
-      # nothing.
+      # The Node half arrived with the scaffold pull request (#2), so a missing
+      # package.json is now a failure, not a step to skip. `npm ci` installs
+      # exactly the committed lockfile. `npm test` builds first, because the
+      # typecheck reads the page manifests the build writes (generated, so not
+      # committed); then it runs the unit tests and the loopback test against
+      # the built and the dev server.
+      - name: npm ci
+        run: npm ci
       - name: npm test
+        run: npm test
+      # Its own step, so a clean build from the committed tree is a named
+      # result. It also leaves a whole build behind: the dev server in
+      # `npm test` empties dist/server/, which it shares with the build.
+      - name: npm run build
+        run: npm run build
+
+  # The lockfile against the OSV database. An advisory that cannot be fixed
+  # yet is listed in osv-scanner.toml with its reason; a new one fails here.
+  # Once, on Ubuntu: the lockfile is the same on every OS. The binary is pinned
+  # by version and checked against the SHA-256 the release publishes.
+  osv-scanner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install osv-scanner
         run: |
-          if [ -f package.json ]; then
-            npm ci
-            npm test
-          else
-            echo "No package.json yet: nothing to test."
-          fi
+          curl -sSfL https://github.com/google/osv-scanner/releases/download/v2.4.0/osv-scanner_linux_amd64 -o osv-scanner
+          echo '15314940c10d26af9c6649f150b8a47c1262e8fc7e17b1d1029b0e479e8ed8a0  osv-scanner' | sha256sum -c -
+          chmod +x osv-scanner
+          ./osv-scanner --version
+      - name: Scan package-lock.json
+        run: ./osv-scanner scan source --config osv-scanner.toml --lockfile package-lock.json
 
   # A pull request that bumps VERSION must add the matching CHANGELOG section.
   # One that leaves VERSION alone is not this job's business. The logic lives

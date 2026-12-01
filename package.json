@@ -1,0 +1,37 @@
+{
+  "name": "boardwalk",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "imports": {
+    "#litro/page-manifest": "./server/stubs/page-manifest.ts",
+    "#litro/action-manifest": "./server/stubs/action-manifest.ts"
+  },
+  "scripts": {
+    "dev": "HOST=127.0.0.1 litro dev",
+    "build": "litro build",
+    "preview": "NITRO_HOST=127.0.0.1 node dist/server/server/index.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && npm run typecheck && vitest run"
+  },
+  "dependencies": {
+    "@beatzball/litro": "^0.18.0",
+    "@lit-labs/ssr": "^3.3.0",
+    "@lit-labs/ssr-client": "^1.1.7",
+    "h3": "^1.13.0",
+    "lit": "^3.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "nitropack": "^2.14.0",
+    "typescript": "^5.7.3",
+    "vite": "^8.1.6",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "fflate": "^0.7.5",
+    "readdir-glob": "^4.0.0"
+  }
+}
