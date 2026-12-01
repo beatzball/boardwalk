@@ -45,7 +45,18 @@ npm run build     # the Nitro server, in dist/server/
 npm run preview   # serve that build on 127.0.0.1:3000; PORT=<n> moves it
 npm test          # build, typecheck, unit tests, and the loopback test
 npm run test:gate # build, then the request gate's curl matrix and its control
+npm run test:integration   # throwaway roost servers and fake agents
+npm run test:browser       # build, then Playwright against the board
+scripts/test-in-ubuntu     # all three in Ubuntu 24.04, as CI runs them (docker)
 ```
+
+The integration and browser suites need tmux and roost, and the browser suite
+needs Chromium (`npx playwright install chromium`). Each test starts its own
+roost server, on a socket in a temp directory, and never touches yours. The
+tests find roost through `BOARDWALK_TEST_ROOST_HOME`, else `ROOST_HOME`, else
+the `roost` on your `PATH`; `scripts/fetch-roost DIR` puts the version CI is
+pinned to in `DIR`. Both suites run through `scripts/with-canary`, which fails
+the run if anything reached your real home. The harness is in `test/lib/`.
 
 Both servers listen on `127.0.0.1` only. The built server refuses to start
 without a loopback host, so start it with `npm run preview` or set

@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# test-in-ubuntu: run the test suites in an Ubuntu container, before a pull
+# request.
+#
+#   scripts/test-in-ubuntu                       unit, integration and browser
+#   scripts/test-in-ubuntu integration browser   only those
+#
+# AGENTS.md section 9: the dev Mac is not CI. The image (scripts/ubuntu/
+# Dockerfile) is Ubuntu 24.04, as CI's runner is: tmux 3.4, dash as /bin/sh,
+# no `claude`, and a user who is not root. This script checks all three
+# before it runs anything, so a green run cannot come from the wrong box.
+#
+# What goes in is this checkout's files as they are now, committed or not,
+# minus what git ignores (node_modules, dist, .env): `git ls-files` decides,
+# so nothing private that is ignored can be copied in. roost comes from
+# scripts/fetch-roost at the pinned commit, as in CI. npm's cache and the
+# Playwright browser live in a docker volume, so the second run is quicker.
+#
+# Needs docker. Exits non-zero if any suite failed, after running them all.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")/.." && pwd -P)"
+suites=("$@")
+[ "${#suites[@]}" -gt 0 ] || suites=(unit integration browser)
+for s in "${suites[@]}"; do
+  case "$s" in
+    unit|integration|browser) ;;
+    *) echo "usage: scripts/test-in-ubuntu [unit|integration|browser]..." >&2; exit 2 ;;
+  esac
+done
+command -v docker >/dev/null 2>&1 || { echo "test-in-ubuntu: needs docker" >&2; exit 2; }
+
+node_major="$(tr -d '[:space:]' < "$here/.nvmrc")"
+pw_version="$(node -p 'require(process.argv[1]).packages["node_modules/@playwright/test"].version' "$here/package-lock.json")"
+image="boardwalk-test-ubuntu:node${node_major}-pw${pw_version}"
+volume="boardwalk-test-ubuntu-cache"
+
+docker build -q -t "$image" \
+  --build-arg "NODE_MAJOR=$node_major" --build-arg "PLAYWRIGHT_VERSION=$pw_version" \
+  "$here/scripts/ubuntu" >/dev/null
+
+# Runs inside the container, as the user `tester`, with the tree on stdin.
+# Single quotes on purpose: it expands in the container, not here.
+# shellcheck disable=SC2016
+inner='
+set -uo pipefail
+mkdir -p "$HOME/src" && cd "$HOME/src" || exit 1
+tar -xf - --warning=no-unknown-keyword || exit 1
+sh_is="$(readlink -f /bin/sh)"
+echo "test-in-ubuntu: $(. /etc/os-release && echo "$PRETTY_NAME"), $(tmux -V), /bin/sh is $sh_is, node $(node --version), user $(id -un)"
+[ "$sh_is" = /usr/bin/dash ] || { echo "test-in-ubuntu: /bin/sh is not dash" >&2; exit 1; }
+[ "$(tmux -V)" = "tmux 3.4" ] || { echo "test-in-ubuntu: wanted tmux 3.4" >&2; exit 1; }
+! command -v claude >/dev/null 2>&1 || { echo "test-in-ubuntu: claude is installed in the image" >&2; exit 1; }
+[ "$(id -u)" != 0 ] || { echo "test-in-ubuntu: running as root" >&2; exit 1; }
+npm ci --no-audit --no-fund || exit 1
+scripts/fetch-roost "$HOME/roost" || exit 1
+export BOARDWALK_TEST_ROOST_HOME="$HOME/roost"
+failed=""
+for s in "$@"; do
+  echo "test-in-ubuntu: --- $s ---"
+  case "$s" in
+    unit) npm test ;;
+    integration) npm run test:integration ;;
+    browser) npx playwright install --only-shell chromium && npm run test:browser ;;
+  esac || failed="$failed $s"
+done
+if [ -n "$failed" ]; then echo "test-in-ubuntu: FAILED:$failed" >&2; exit 1; fi
+echo "test-in-ubuntu: passed: $*"
+'
+
+tar_flags=()
+# macOS tar would add resource-fork files and extended attributes, which GNU
+# tar in the container does not want.
+[ "$(uname -s)" = Darwin ] && tar_flags=(--no-mac-metadata --no-xattrs)
+
+cd "$here"
+git ls-files -z -co --exclude-standard \
+  | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
+  | COPYFILE_DISABLE=1 tar ${tar_flags[@]+"${tar_flags[@]}"} --null -T - -cf - \
+  | docker run --rm -i --init -v "$volume:/cache" "$image" bash -c "$inner" test-in-ubuntu "${suites[@]}"

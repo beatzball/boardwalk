@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# with-canary: run a test suite, and fail it if the run wrote to the real home.
+#
+#   scripts/with-canary COMMAND [ARGS...]
+#
+# `npm run test:integration` and `npm run test:browser` run through this. It
+# exits with COMMAND's status, or 1 when COMMAND passed and a leak was found.
+#
+# Two checks, because each misses what the other sees:
+#
+# 1. **The canary.** Every variable a harness, roost or the board reads to find
+#    a home (the list is roost's own, from its tests/lib.sh and
+#    tests/test-install.sh, plus the pane records) is pointed at one empty
+#    directory for COMMAND. The test harness (test/lib/roost-server.ts) points
+#    every server it starts somewhere else again. So anything that lands in
+#    the canary came from a test that forgot to, or that wrote to "home"
+#    directly. On the dev machine the real home is never quiet (the live
+#    fleet writes pane records and transcripts all the time), so watching it
+#    would be noise; an empty directory has none. This is roost's own shape:
+#    its tests/test-install.sh points the same variables at a canary.
+#
+# 2. **The run token.** Something can reach the real home without asking the
+#    environment: a hard-coded path, or the password database. So every name
+#    the harness makes carries this run's token (BOARDWALK_RUN_TOKEN: the temp
+#    directory, so the socket path, and every session id), and afterwards the
+#    real roost config, the real pane records and the harnesses' real homes
+#    are searched for files changed during the run that hold it. A write that
+#    carries nothing of the run is not seen here; the canary is the check for
+#    those.
+#
+# BOARDWALK_SCRATCH is the one place a run may write that is not watched: it
+# is for the toolchain's own files, not the code under test, and it goes
+# when the run ends. The browser uses it (playwright.config.ts): Chromium on
+# Linux writes a font cache to $XDG_CACHE_HOME, which the canary caught the
+# first time the browser suite ran in the Ubuntu container.
+#
+# A run interrupted with Ctrl-C still gets both checks. test/integration/
+# canary.test.ts plants a leak of each kind and proves the run fails.
+set -uo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: scripts/with-canary COMMAND [ARGS...]" >&2
+  exit 2
+fi
+
+real_home="${HOME:?with-canary: HOME is not set}"
+case "$(uname -s)" in
+  Darwin) pw_default="$real_home/Library/Caches/ms-playwright" ;;
+  *) pw_default="${XDG_CACHE_HOME:-$real_home/.cache}/ms-playwright" ;;
+esac
+
+# The real places, read from the caller's environment before it is replaced.
+roots=(
+  "${XDG_CONFIG_HOME:-$real_home/.config}/roost"
+  "${XDG_STATE_HOME:-$real_home/.local/state}/roost"
+  "${XDG_CONFIG_HOME:-$real_home/.config}/opencode"
+  "$real_home/.claude"
+  "$real_home/.codex"
+  "$real_home/.copilot"
+  "$real_home/.pi"
+)
+for v in ROOST_RECORD_DIR CLAUDE_CONFIG_DIR CODEX_HOME COPILOT_HOME PI_CODING_AGENT_DIR OPENCODE_CONFIG_DIR; do
+  [ -n "${!v:-}" ] && roots+=("${!v}")
+done
+
+# Twelve hex digits: the harness accepts exactly this shape (runToken). Six
+# were too few: the first run with six found them by chance in a busy
+# real ~/.claude/history.jsonl. Twelve still fit a socket path.
+token="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+run="$(mktemp -d "/tmp/bwc-$token.XXXXXX")" || exit 1
+run="$(cd -P "$run" && pwd)"
+canary="$run/canary"
+mkdir -p "$canary/home" "$run/scratch"
+touch "$run/start"
+# The marker's own time can round down below a write made in the same
+# second, never above it, so a leak is not missed; at worst a write from the
+# second before the run is searched for the token, and cannot hold it.
+
+interrupted=0
+trap 'interrupted=1' INT TERM
+
+env -u TMUX -u TMUX_PANE -u ROOST_SOCKET -u ROOST_SOCKET_FLAG -u ZDOTDIR -u ROOST_EVENTS \
+  HOME="$canary/home" \
+  XDG_CONFIG_HOME="$canary/xdg-config" XDG_STATE_HOME="$canary/xdg-state" \
+  XDG_DATA_HOME="$canary/xdg-data" XDG_CACHE_HOME="$canary/xdg-cache" \
+  CLAUDE_CONFIG_DIR="$canary/claude" CLAUDE_SETTINGS="$canary/claude/settings.json" \
+  CODEX_HOME="$canary/codex" COPILOT_HOME="$canary/copilot" \
+  PI_CODING_AGENT_DIR="$canary/pi/agent" OPENCODE_CONFIG_DIR="$canary/opencode" \
+  ROOST_RECORD_DIR="$canary/roost-records" ROOST_SHAPE_DIR="$canary/roost-shapes" \
+  PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$pw_default}" \
+  BOARDWALK_CANARY="$canary" BOARDWALK_RUN_TOKEN="$token" BOARDWALK_REAL_HOME="$real_home" \
+  BOARDWALK_SCRATCH="$run/scratch" \
+  "$@"
+rc=$?
+
+leaks=0
+# 1. Anything in the canary but the empty home made above, and one file the
+#    test runner itself writes. Vitest 5 (5.1.2, resolveApiToken) writes its
+#    API token to the user data directory on every run, and no option turns
+#    that off: under ~/Library/Application Support on macOS, under
+#    $XDG_DATA_HOME elsewhere. It is the runner's, not a test's, so that path
+#    and the folders above it are let through, and nothing else.
+allowed='^\./(home|home/Library|home/Library/Application Support|xdg-data)(/vitest(/\.vitest-secret-token)?)?$'
+found="$(cd "$canary" && find . -mindepth 1 ! -path ./home | grep -Ev "$allowed" | sed "s|^\.|$canary|" | sort)"
+if [ -n "$found" ]; then
+  printf 'with-canary: the run wrote where only the real home would be (the canary):\n%s\n' "$found" >&2
+  leaks=1
+fi
+# 2. The run's token in a real roost or harness directory, or at the top of
+#    the real home, in a file changed during the run.
+hits=""
+scan() { # scan DIR [MAXDEPTH]
+  local d="$1" depth=(-maxdepth 64)
+  [ -d "$d" ] || return 0
+  [ -n "${2:-}" ] && depth=(-maxdepth "$2")
+  while IFS= read -r f; do
+    case "$f" in *"$token"*) hits+="$f"$'\n'; continue ;; esac
+    [ -f "$f" ] && grep -qF -- "$token" "$f" 2>/dev/null && hits+="$f"$'\n'
+  done < <(find "$d" "${depth[@]}" -newer "$run/start" \( -type f -o -type d -o -type l \) 2>/dev/null)
+}
+for d in "${roots[@]}"; do scan "$d"; done
+scan "$real_home" 1
+if [ -n "$hits" ]; then
+  printf 'with-canary: the run left its token (%s) in the real home:\n%s' "$token" "$hits" >&2
+  leaks=1
+fi
+
+rm -rf "$run"
+if [ "$leaks" -ne 0 ]; then
+  echo "with-canary: FAILED: a test reached the real home. The paths above say which variable it missed." >&2
+  [ "$rc" -eq 0 ] && rc=1
+fi
+[ "$interrupted" -ne 0 ] && [ "$rc" -eq 0 ] && rc=130
+exit "$rc"
