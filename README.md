@@ -1,0 +1,41 @@
+# boardwalk
+
+A board over every agent in your [roost](https://github.com/beatzball/roost),
+in the browser and on your phone. Each card is a live chat you can read and
+reply to. The columns show what each agent needs from you. One bar starts new
+work as its own pane.
+
+**Status: design.** Nothing runs yet. The plan is in
+[`docs/airig/plans/`](docs/airig/plans/). The first code lands through pull
+requests, one phase at a time, and this file changes when there is something
+to install.
+
+## What it will be
+
+- **A roost extension.** `roost ext install beatzball/boardwalk` will pin it
+  to a commit, show what authority it asks for, and add `roost board`. roost
+  stays a bash tool; boardwalk is the Node half.
+- **Built on [litro](https://github.com/beatzball/litro).** One Nitro server,
+  Lit web components rendered on the server, Server Actions for every write,
+  one request gate in one place.
+- **Every write goes through a `roost` verb.** `roost send` for prompts,
+  `roost answer` for dialogs, `roost spawn` for new work. The board never
+  types into a terminal itself, so a prompt and a dialog answer can never be
+  confused for one another.
+- **Made for many agents at once.** One list of every open approval, unread
+  marks, the size of each agent's change on its card, and phone alerts that
+  stay quiet while you are at your desk.
+- **Safer than a local web tool usually is.** Writes need a browser session an
+  agent on the same machine cannot get. File reads stay inside the fleet's
+  folders. Remote access is over Tailscale or Cloudflare Access, never a
+  password in clear text on the LAN.
+
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) first. It applies to people and to coding agents
+alike. In short: this repository is public, `main` changes only through a
+squash-merged pull request, and every pull request closes an issue.
+
+## License
+
+[MIT](LICENSE)

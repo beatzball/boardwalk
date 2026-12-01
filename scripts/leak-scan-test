@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Tests for scripts/leak-scan. Each case builds a throwaway git repository,
+# commits one file, and checks the verdict. The planted hits are what prove the
+# scan runs at all: a clean tree and a broken scanner look the same otherwise.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+scan="$here/leak-scan"
+pass=0; fail=0
+ok()  { pass=$((pass + 1)); echo "PASS $1"; }
+bad() { fail=$((fail + 1)); echo "FAIL $1"; }
+
+# A repository with one committed file holding TEXT. Identity is set locally so
+# the commit works on a runner with no global git config.
+fixture() {
+  d="$(mktemp -d)"
+  git -C "$d" init -q -b main
+  git -C "$d" config user.name t
+  git -C "$d" config user.email t@example.invalid
+  git -C "$d" config core.hooksPath /dev/null
+  printf '%s\n' "$1" > "$d/f.md"
+  git -C "$d" add f.md
+  git -C "$d" commit -q -m t
+  echo "$d"
+}
+
+d="$(fixture 'A path like ~/.config/roost is fine.')"
+if "$scan" "$d" >/dev/null; then ok "a clean tree passes"; else bad "a clean tree passes"; fi
+
+d="$(fixture 'see /Us''ers/someone/w/repo/file')"
+if ! "$scan" "$d" >/dev/null 2>&1; then ok "a macOS home path is refused"; else bad "a macOS home path is refused"; fi
+
+d="$(fixture 'see /ho''me/someone/repo')"
+if ! "$scan" "$d" >/dev/null 2>&1; then ok "a Linux home path is refused"; else bad "a Linux home path is refused"; fi
+
+d="$(fixture 'Co-Auth''ored-By: Claude <noreply@example.invalid>')"
+if ! "$scan" "$d" >/dev/null 2>&1; then ok "an agent co-author trailer is refused"; else bad "an agent co-author trailer is refused"; fi
+
+d="$(fixture 'Claude-Sess''ion: abc')"
+if ! "$scan" "$d" >/dev/null 2>&1; then ok "a session trailer is refused"; else bad "a session trailer is refused"; fi
+
+d="$(fixture 'The placeholder /absolute/path/to/boardwalk is allowed.')"
+if "$scan" "$d" >/dev/null; then ok "the documented placeholder passes"; else bad "the documented placeholder passes"; fi
+
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# roost board: starts boardwalk, the board. Not built yet.
+#
+# This file exists so that `roost ext install beatzball/boardwalk` succeeds
+# today, with the manifest's one declared command behind it, and so the
+# extension's shape is fixed before its code arrives. It asks for no
+# authority: the manifest declares no `needs`, and when the board needs the
+# fleet that change is shown to the user on `roost ext update`.
+set -euo pipefail
+
+echo "boardwalk: the board is not built yet." >&2
+echo "  The plan is docs/airig/plans/ in https://github.com/beatzball/boardwalk" >&2
+exit 1

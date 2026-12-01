@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# leak-scan: refuse tracked text that must never reach a public repository.
+#
+#   scripts/leak-scan [DIR]      scan every tracked file; exit 1 naming each hit
+#
+# AGENTS.md section 1 says what may not be committed: absolute home paths and
+# provenance trailers. The machine-level git hooks check a commit as it is
+# made; this checks the tree that is actually there, so CI catches a file that
+# arrived some other way. Personal names and addresses are on a private list
+# the hooks read and this script cannot, which is why the rule in AGENTS.md
+# still says to grep by hand before publishing.
+#
+# The patterns are spelled in pieces so that this file does not match itself.
+set -euo pipefail
+
+dir="${1:-.}"
+cd "$dir"
+
+home_paths='/Us''ers/[A-Za-z0-9._-]+/|/ho''me/[A-Za-z0-9._-]+/'
+trailers='Co-Auth''ored-By:.*(Claude|Codex|Copilot|Cursor)|Claude-Sess''ion:|claude\.ai/code/sess''ion_|Generat''ed with (Claude|Codex|Copilot|Cursor)'
+
+hits=0
+while IFS= read -r f; do
+  # Binary files carry none of this and grep would print noise for them.
+  case "$f" in *.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*.woff|*.woff2|*.pdf) continue ;; esac
+  if out="$(grep -nE "$home_paths|$trailers" -- "$f" 2>/dev/null)"; then
+    printf 'leak-scan: %s\n%s\n' "$f" "$out"
+    hits=$((hits + 1))
+  fi
+done < <(git ls-files)
+
+if [ "$hits" -gt 0 ]; then
+  printf 'leak-scan: %d file(s) hold a home path or a provenance trailer.\n' "$hits" >&2
+  exit 1
+fi
+echo "leak-scan: clean."

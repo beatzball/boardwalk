@@ -1,0 +1,115 @@
+name: ci
+
+# `pull_request` covers branches and `push` is narrowed to main, so a push to
+# a branch with a pull request open runs the matrix once, not twice. A branch
+# with no pull request gets no CI, which is the intended trade: this repo
+# lands nothing on main outside a pull request, so a branch without one is
+# work in progress.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A second push supersedes the first rather than queueing behind it. Not on
+# main, though: a run there may tag a release, and cancelling one half-way
+# could leave a tag without the release that belongs to it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Read access only, except where a job says otherwise. Nothing here writes to
+# the repository but the tag job.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: node version
+        run: node --version
+      # The scripts are bash. shellcheck ships on the Ubuntu runner; once is
+      # enough, they are the same on every OS.
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck $(grep -Il '^#!/usr/bin/env bash' scripts/* bin/* 2>/dev/null)
+      - name: release-gate tests
+        run: scripts/release-gate-test
+      - name: leak-scan tests
+        run: scripts/leak-scan-test
+      # The tree that is actually here, not a fixture. AGENTS.md section 1.
+      - name: leak-scan
+        run: scripts/leak-scan
+      # The Node half arrives with the first code pull request. Until then
+      # there is no package.json, and saying so beats a green step that ran
+      # nothing.
+      - name: npm test
+        run: |
+          if [ -f package.json ]; then
+            npm ci
+            npm test
+          else
+            echo "No package.json yet: nothing to test."
+          fi
+
+  # A pull request that bumps VERSION must add the matching CHANGELOG section.
+  # One that leaves VERSION alone is not this job's business. The logic lives
+  # in scripts/release-gate, which scripts/release-gate-test covers, because a
+  # workflow step cannot be tested.
+  version-changelog:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: A VERSION bump needs a matching CHANGELOG section
+        run: |
+          base='${{ github.event.pull_request.base.sha }}'
+          if git show "$base:VERSION" > /tmp/base-version 2>/dev/null \
+             && [ -f VERSION ] && cmp -s /tmp/base-version VERSION; then
+            echo "VERSION unchanged: nothing to check."; exit 0
+          fi
+          [ -f VERSION ] || { echo "No VERSION file: this repo does not cut versioned releases yet."; exit 0; }
+          scripts/release-gate check
+
+  # Cut the tag once VERSION lands on main with no tag behind it. Idempotent:
+  # a merge that did not bump VERSION finds the tag already there and stops.
+  # `needs: [test]` because a tag is the one thing here that is awkward to
+  # take back once anyone has fetched it.
+  tag:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Tag and release, if VERSION moved ahead of the tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f VERSION ] || { echo "No VERSION file: nothing to tag."; exit 0; }
+          v="$(scripts/release-gate version)"
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "v$v is already tagged: nothing to do."; exit 0
+          fi
+          scripts/release-gate check
+          scripts/release-gate notes > /tmp/notes.md
+          # An annotated tag needs a tagger and the runner has none. The bot,
+          # not the repository owner: CI cut this tag, and this address is a
+          # GitHub noreply that leaks nothing.
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "v$v" -m "v$v"
+          git push origin "v$v"
+          gh release create "v$v" --title "v$v" --notes-file /tmp/notes.md
+          echo "Tagged and released v$v."
