@@ -11,3 +11,10 @@ so here.
 
 Nothing runs yet. The repository holds the plan and
 the conventions the code will follow.
+
+- Every request to the board now passes one gate, static files included: a
+  loopback peer, a loopback `Host`, the board's own `Origin` on a write, and a
+  browser session. A browser gets its session only from the one-time link the
+  server prints when it starts. Every response is `Cache-Control: no-store`,
+  with a Content-Security-Policy that allows no inline script. Refusals and
+  new sessions are written to an audit log in the board's store.

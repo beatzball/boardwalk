@@ -66,6 +66,12 @@ jobs:
       # `npm test` empties dist/server/, which it shares with the build.
       - name: npm run build
         run: npm run build
+      # The request gate's curl matrix against that build, then its control:
+      # the same server built with the gate's checks compiled out, which the
+      # matrix must fail on (issue #6). Both halves live in the script, which
+      # runs the same way on a laptop.
+      - name: gate matrix
+        run: scripts/gate-matrix-test
 
   # The lockfile against the OSV database. An advisory that cannot be fixed
   # yet is listed in osv-scanner.toml with its reason; a new one fails here.

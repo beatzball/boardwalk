@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# gate-matrix-test: run the gate's curl matrix, and its control (issue #6).
+#
+#   scripts/gate-matrix-test
+#
+# 1. The matrix against the built board (dist/server/) must pass.
+# 2. The control: the same server built with the gate's checks compiled out
+#    (BOARDWALK_BUILD_GATE_OFF=1, into dist/gate-off/, never dist/server/).
+#    The matrix must FAIL against it, and fail on its rows, not on its setup:
+#    a matrix that cannot fail proves nothing by passing. The rows the issue
+#    names must be among the failures.
+#
+# Run `npm run build` first. The control build is removed afterwards.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+echo "== the matrix against the built board"
+scripts/gate-matrix dist/server/server/index.mjs
+
+echo
+echo "== the control: the gate's checks off"
+trap 'rm -rf dist/gate-off' EXIT
+# nitro alone, not litro build: the client in dist/client/ is the same either
+# way, and the build's own output only matters when it fails.
+if ! build_log="$(BOARDWALK_BUILD_GATE_OFF=1 LITRO_MODE=server npx --no-install nitro build 2>&1)"; then
+  printf '%s\n' "$build_log" >&2
+  echo "gate-matrix-test: the control build failed" >&2
+  exit 1
+fi
+[ -f dist/gate-off/server/index.mjs ] || { echo "gate-matrix-test: the control build is missing" >&2; exit 1; }
+
+rc=0
+out="$(scripts/gate-matrix dist/gate-off/server/index.mjs 2>&1)" || rc=$?
+printf '%s\n' "$out"
+case "$rc" in
+  0) echo "gate-matrix-test: the matrix PASSED with the gate off, so it checks nothing." >&2; exit 1 ;;
+  1) ;;
+  *) echo "gate-matrix-test: the control failed in its setup (exit $rc), not on its rows; that proves nothing." >&2; exit 1 ;;
+esac
+for name in \
+  'loopback, right Host, no cookie: 401' \
+  'loopback, Host: evil.example: 403' \
+  'loopback, forged Origin, no cookie, POST: 403' \
+  'static file, no cookie: 401'; do
+  grep -qF "FAIL $name" <<<"$out" || {
+    echo "gate-matrix-test: with the gate off, the row \"$name\" still passed." >&2
+    exit 1
+  }
+done
+echo "gate-matrix-test: the matrix passes with the gate and fails without it."

@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# gate-matrix: the request gate's curl matrix (issue #6).
+#
+#   scripts/gate-matrix [ENTRY]   ENTRY defaults to dist/server/server/index.mjs
+#
+# Starts a built board on a free loopback port with a throwaway store, takes a
+# session through the one-time link it prints, as a person would, then sends
+# each row with curl and checks what comes back. curl, not a browser, because
+# curl is what an agent on this machine would use: it writes any Host and any
+# Origin it likes.
+#
+# Prints one line per row, `ok` or `FAIL`. Exit status: 0 when every row is
+# ok, 1 when a row failed, 2 when the matrix could not run at all (no build,
+# no link, no LAN address). scripts/gate-matrix-test tells 1 from 2: its
+# control must fail on the rows, not on the setup.
+#
+# Run `npm run build` first.
+set -euo pipefail
+
+entry="${1:-dist/server/server/index.mjs}"
+[ -f "$entry" ] || { echo "gate-matrix: no build at $entry; run npm run build" >&2; exit 2; }
+
+work="$(mktemp -d)"
+pid=""
+lan_pid=""
+cleanup() {
+  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  if [ -n "$lan_pid" ]; then kill "$lan_pid" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+setup_failed() { echo "gate-matrix: $*" >&2; [ -f "$work/server.log" ] && cat "$work/server.log" >&2; exit 2; }
+
+# Wait for a condition, never for a fixed pause: up to 30 s, checking every
+# tenth of a second. $1 is a shell function name.
+wait_for() {
+  local tries=300
+  until "$1"; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 1
+    sleep 0.1
+  done
+}
+
+# A port nothing holds right now, chosen by the kernel.
+port="$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
+
+# The first IPv4 address on a non-loopback interface, the way
+# test/serve.test.ts picks it; BOARDWALK_TEST_LAN_ADDR overrides it.
+lan="${BOARDWALK_TEST_LAN_ADDR:-$(node -e '
+for (const addrs of Object.values(require("os").networkInterfaces()))
+  for (const a of addrs ?? []) if (a.family === "IPv4" && !a.internal) { console.log(a.address); process.exit(0); }
+')}"
+[ -n "$lan" ] || setup_failed "no non-loopback IPv4 address, so the LAN row cannot run; set BOARDWALK_TEST_LAN_ADDR"
+
+ROOST_EXT_STATE="$work/state" NITRO_HOST=127.0.0.1 PORT="$port" HOST='' NITRO_PORT='' \
+  node "$entry" >"$work/server.log" 2>&1 &
+pid=$!
+
+link=""
+link_printed() {
+  link="$(grep -Eo "http://127\.0\.0\.1:$port/__boardwalk/session\?token=[A-Za-z0-9_-]+" "$work/server.log" | head -n 1 || true)"
+  [ -n "$link" ]
+}
+listening() { curl -s -o /dev/null "http://127.0.0.1:$port/__boardwalk/ready-check" 2>/dev/null; }
+wait_for link_printed || setup_failed "the server printed no one-time link"
+wait_for listening || setup_failed "nothing listens on 127.0.0.1:$port"
+
+# Trade the link for the session cookie, as the browser does on a click.
+cookie="$(curl -s -o /dev/null -D - "$link" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \(boardwalk_session=[^;]*\);.*/\1/p')"
+[ -n "$cookie" ] || setup_failed "the link set no session cookie"
+
+base="http://127.0.0.1:$port"
+page_text='boardwalk: nothing to show yet'
+failed=0
+
+# row NAME EXPECTED-STATUS [BODY-CHECK] -- CURL-ARGS...
+#   BODY-CHECK: has:TEXT, lacks:TEXT, or - for none.
+row() {
+  local name="$1" want="$2" check="$3"
+  shift 4
+  local got
+  got="$(curl -s -o "$work/body" -D "$work/head" -w '%{http_code}' "$@" || true)"
+  local why=""
+  [ "$got" = "$want" ] || why="expected $want, got $got"
+  if [ -z "$why" ]; then
+    case "$check" in
+      has:*) grep -qF -- "${check#has:}" "$work/body" || why="the body lacks \"${check#has:}\"" ;;
+      lacks:*) ! grep -qF -- "${check#lacks:}" "$work/body" || why="the body holds \"${check#lacks:}\"" ;;
+    esac
+  fi
+  if [ -z "$why" ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: $why"
+    failed=$((failed + 1))
+  fi
+}
+
+# Every response carries these, refusals too (server/gate/gate.ts).
+headers_ok() {
+  local name="$1" h
+  h="$(tr -d '\r' <"$work/head" | tr '[:upper:]' '[:lower:]')"
+  local why=""
+  grep -q '^cache-control: no-store$' <<<"$h" || why="no Cache-Control: no-store"
+  grep -q "^content-security-policy: .*script-src 'self';" <<<"$h" || why="${why:+$why; }no CSP with script-src 'self'"
+  ! grep -q "^content-security-policy: .*script-src[^;]*unsafe-inline" <<<"$h" || why="${why:+$why; }the CSP allows inline script"
+  grep -q '^x-content-type-options: nosniff$' <<<"$h" || why="${why:+$why; }no nosniff"
+  grep -q '^referrer-policy: no-referrer$' <<<"$h" || why="${why:+$why; }no Referrer-Policy"
+  if [ -z "$why" ]; then echo "ok   $name"; else echo "FAIL $name: $why"; failed=$((failed + 1)); fi
+}
+
+# The issue's rows, then the ones that pin down where each refusal comes from.
+row "loopback, right Host, valid cookie: 200" 200 "has:$page_text" -- -H "Cookie: $cookie" "$base/"
+headers_ok "  ... with the security headers"
+row "loopback, right Host, no cookie: 401, no board data" 401 "lacks:$page_text" -- "$base/"
+headers_ok "  ... with the security headers"
+row "loopback, Host: evil.example: 403" 403 "lacks:$page_text" -- -H "Cookie: $cookie" -H 'Host: evil.example' "$base/"
+row "loopback, forged Origin, no cookie, POST: 403" 403 - -- -X POST -H 'Origin: http://evil.example' "$base/"
+row "static file, no cookie: 401 (the gate is ahead of static files)" 401 - -- "$base/_litro/app.js"
+row "static file, valid cookie: 200" 200 - -- -H "Cookie: $cookie" "$base/_litro/app.js"
+headers_ok "  ... with Cache-Control: no-store over the static handler's own"
+row "unknown cookie: 401" 401 "lacks:$page_text" -- -H 'Cookie: boardwalk_session=forged' "$base/"
+row "Host with another port: 403" 403 - -- -H "Cookie: $cookie" -H 'Host: 127.0.0.1:1' "$base/"
+row "Host: localhost with the board's port, valid cookie: 200" 200 "has:$page_text" -- -H "Cookie: $cookie" -H "Host: localhost:$port" "$base/"
+row "forged Origin, valid cookie, POST: 403" 403 - -- -X POST -H 'Origin: http://evil.example' -H "Cookie: $cookie" "$base/"
+row "no Origin, valid cookie, POST: 403" 403 - -- -X POST -H "Cookie: $cookie" "$base/"
+row "forged Origin on a litro action with its header: 403" 403 - -- -X POST -H 'Origin: http://evil.example' -H 'x-litro-action: 1' \
+  -H 'content-type: application/json' -d '[]' "$base/__litro/action/none"
+row "the board's Origin, valid cookie, litro action: past the gate (404, no such action)" 404 "has:Unknown action" -- -X POST \
+  -H "Origin: $base" -H 'Sec-Fetch-Site: same-origin' -H 'x-litro-action: 1' -H 'content-type: application/json' -d '[]' \
+  -H "Cookie: $cookie" "$base/__litro/action/none"
+row "the one-time link a second time: 403" 403 - -- "$link"
+
+# LAN address: refused at the socket (curl exit 7). A refusal proves nothing
+# alone, so a listener on every interface must be reachable at the same
+# address first, as in test/serve.test.ts.
+node -e 'const s=require("net").createServer(c=>c.end());s.listen(0,"0.0.0.0",()=>console.log(s.address().port))' >"$work/lan-port" &
+lan_pid=$!
+lan_port=""
+lan_listening() { lan_port="$(cat "$work/lan-port")"; [ -n "$lan_port" ]; }
+wait_for lan_listening || setup_failed "the LAN control listener did not start"
+rc=0
+curl -s -o /dev/null --connect-timeout 5 "http://$lan:$lan_port/" || rc=$?
+kill "$lan_pid" 2>/dev/null || true
+# Reaped here, quietly, so the shell does not report the kill.
+wait "$lan_pid" 2>/dev/null || true
+lan_pid=""
+if [ "$rc" -eq 7 ] || [ "$rc" -eq 28 ]; then
+  setup_failed "the LAN control: a listener on every interface is not reachable at $lan (curl exit $rc), so the LAN row would prove nothing"
+fi
+rc=0
+curl -s -o /dev/null --connect-timeout 5 "http://$lan:$port/" || rc=$?
+if [ "$rc" -eq 7 ]; then
+  echo "ok   LAN address $lan: refused at the socket"
+else
+  echo "FAIL LAN address $lan: refused at the socket: curl exit $rc, not 7"
+  failed=$((failed + 1))
+fi
+
+# The store: 0700 directory, 0600 file, an audit row per refusal and per
+# session, and no cookie value or token anywhere in it. The script is
+# JavaScript, so its ${...} are for node, not the shell.
+# shellcheck disable=SC2016
+store_check="$(node -e '
+const fs = require("fs"), { DatabaseSync } = require("node:sqlite");
+const [dir, cookie, link] = process.argv.slice(1);
+const out = [];
+const mode = (p) => (fs.statSync(p).mode & 0o777).toString(8);
+if (mode(dir) !== "700") out.push(`directory mode ${mode(dir)}`);
+if (mode(dir + "/board.db") !== "600") out.push(`file mode ${mode(dir + "/board.db")}`);
+const db = new DatabaseSync(dir + "/board.db", { readOnly: true });
+const rows = (verdict) => db.prepare("SELECT count(*) AS n FROM audit WHERE verdict = ?").get(verdict).n;
+if (rows("session") < 1) out.push("no audit row for the session made");
+if (rows("refuse") < 10) out.push("fewer audit rows than refusals");
+const bytes = fs.readFileSync(dir + "/board.db").toString("latin1");
+if (bytes.includes(cookie.split("=")[1])) out.push("the cookie value is in the store");
+if (bytes.includes(new URL(link).searchParams.get("token"))) out.push("the link token is in the store");
+console.log(out.join("; "));
+' "$work/state" "$cookie" "$link")"
+if [ -z "$store_check" ]; then
+  echo "ok   the store: 0700, 0600, audit rows, no cookie value or token"
+else
+  echo "FAIL the store: $store_check"
+  failed=$((failed + 1))
+fi
+
+if [ "$failed" -gt 0 ]; then
+  echo "gate-matrix: $failed row(s) failed." >&2
+  exit 1
+fi
+echo "gate-matrix: every row passed."

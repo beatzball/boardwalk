@@ -16,15 +16,33 @@
  * control opens a listener on every interface and must be reachable at that
  * same LAN address. If the control fails, the refusal checks are void.
  *
+ * Both servers put the request gate in front of the page (issue #6), so each
+ * case opens a session the way a person does: through the one-time link the
+ * server prints when it starts. Each server keeps its store in its own
+ * throwaway ROOST_EXT_STATE, never in the checkout's data/.
+ *
  * Needs `npm run build` first for the built server; `npm test` does that.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo } from 'node:net';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const PAGE_TEXT = 'boardwalk: nothing to show yet';
+
+/** The one-time link a server prints when it starts (server/gate/gate.ts). */
+const LINK = /http:\/\/127\.0\.0\.1:\d+\/__boardwalk\/session\?token=[A-Za-z0-9_-]+/;
+
+const stateDirs: string[] = [];
+
+/** A store directory for one server, removed after each test. */
+function throwawayState(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'boardwalk-serve-'));
+  stateDirs.push(dir);
+  return join(dir, 'state');
+}
 
 /**
  * The first IPv4 address on a non-loopback interface. BOARDWALK_TEST_LAN_ADDR
@@ -94,6 +112,7 @@ function startScript(script: 'dev' | 'preview', port: number): { child: ChildPro
       HOST: undefined,
       NITRO_HOST: undefined,
       NITRO_PORT: undefined,
+      ROOST_EXT_STATE: throwawayState(),
     },
   });
   child.stdout?.on('data', (d) => (output += d));
@@ -102,7 +121,11 @@ function startScript(script: 'dev' | 'preview', port: number): { child: ChildPro
   return { child, output: () => output };
 }
 
-/** Wait until loopback serves the page, or fail with what the server printed. */
+/**
+ * Wait until loopback serves the page, or fail with what the server printed.
+ * First the printed link is traded for the session cookie, as a browser
+ * would; then the page is asked for with that cookie.
+ */
 async function waitForPage(
   port: number,
   started: { child: ChildProcess; output: () => string },
@@ -110,12 +133,22 @@ async function waitForPage(
 ): Promise<string> {
   const deadline = Date.now() + limitMs;
   let last = '';
+  let cookie: string | undefined;
   while (Date.now() < deadline) {
     if (started.child.exitCode !== null) {
       throw new Error(`The server exited with ${started.child.exitCode} before serving:\n${started.output()}`);
     }
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/`);
+      if (!cookie) {
+        const link = started.output().match(LINK)?.[0];
+        if (!link) throw new Error('no link printed yet');
+        if (!link.startsWith(`http://127.0.0.1:${port}/`)) throw new Error(`the link names another port: ${link}`);
+        const trade = await fetch(link, { redirect: 'manual' });
+        if (trade.status !== 303) throw new Error(`the link answered ${trade.status}, not 303`);
+        cookie = trade.headers.get('set-cookie')?.split(';')[0];
+        if (!cookie) throw new Error('the link set no cookie');
+      }
+      const res = await fetch(`http://127.0.0.1:${port}/`, { headers: { cookie } });
       const body = await res.text();
       if (res.status === 200 && body.includes(PAGE_TEXT)) return body;
       last = `HTTP ${res.status}: ${body.slice(0, 120)}`;
@@ -128,6 +161,7 @@ async function waitForPage(
 }
 
 afterEach(() => {
+  for (const dir of stateDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   for (const child of children.splice(0)) {
     if (child.pid !== undefined && child.exitCode === null) {
       try {
@@ -159,9 +193,17 @@ describe('the built entry started by hand', () => {
     // What nitro's build log suggests: `node dist/server/server/index.mjs`.
     // With no host set, nitro would listen on every interface;
     // server/plugins/loopback-only.ts must stop it first.
+    const state = throwawayState();
     const child = spawn(process.execPath, ['dist/server/server/index.mjs'], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, PORT: String(port), HOST: undefined, NITRO_HOST: undefined, NITRO_PORT: undefined },
+      env: {
+        ...process.env,
+        PORT: String(port),
+        HOST: undefined,
+        NITRO_HOST: undefined,
+        NITRO_PORT: undefined,
+        ROOST_EXT_STATE: state,
+      },
     });
     children.push(child);
     let output = '';
@@ -172,6 +214,10 @@ describe('the built entry started by hand', () => {
     expect(code).not.toBe(0);
     expect(output).toContain('boardwalk listens on 127.0.0.1 only');
     expect(await tryConnect('127.0.0.1', port)).toBe('ECONNREFUSED');
+    // The loopback check runs before the gate's plugin, so a server that will
+    // not start opened no store and printed no link (server/plugins/request-gate.ts).
+    expect(output).not.toMatch(LINK);
+    expect(existsSync(state)).toBe(false);
   });
 });
 

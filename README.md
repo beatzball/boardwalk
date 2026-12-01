@@ -44,11 +44,34 @@ npm run dev       # the dev server, on http://127.0.0.1:3000
 npm run build     # the Nitro server, in dist/server/
 npm run preview   # serve that build on 127.0.0.1:3000; PORT=<n> moves it
 npm test          # build, typecheck, unit tests, and the loopback test
+npm run test:gate # build, then the request gate's curl matrix and its control
 ```
 
 Both servers listen on `127.0.0.1` only. The built server refuses to start
 without a loopback host, so start it with `npm run preview` or set
 `NITRO_HOST=127.0.0.1`.
+
+### The request gate
+
+Every request, static files included, passes one gate first
+(`server/gate/gate.ts`). It wants a loopback peer, a `Host` of `localhost`,
+`127.0.0.1` or `[::1]` with the board's port, the board's own `Origin` on
+anything but GET and HEAD, and a browser session. A browser gets a session
+only through the one-time link the server prints when it starts:
+
+```
+boardwalk: open the board with this one-time link. It works once, for 15 minutes:
+  http://127.0.0.1:3000/__boardwalk/session?token=...
+```
+
+Open it in the browser. Without a session the board answers `401` and shows
+nothing else. Restart the server to print a new link. The sessions and an
+audit log of every refusal live in `board.db` under `ROOST_EXT_STATE`, or
+`data/` in a checkout.
+
+The gate keeps out other machines, other websites, and a process on this
+machine that only speaks HTTP. It cannot keep out a process running as you
+that reads the terminal the link was printed in, or the store file itself.
 
 ## License
 
