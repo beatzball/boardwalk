@@ -1,0 +1,20 @@
+# osv-scanner configuration for the lockfile check in CI.
+#
+# CI scans package-lock.json against the OSV database with this file. A new
+# advisory is not listed here and fails the check, which is the point.
+#
+# Fix first. An advisory that a version bump or an npm override can fix is
+# fixed, not listed: fflate GHSA-px8p-9vwx-vf98 (through litro -> satori, which
+# pins fflate 0.7.3 exactly) was fixed by the `fflate` override in
+# package.json, a patch on the same 0.7 line.
+#
+# Every entry below says why it cannot be fixed yet, why it does not reach a
+# user, and when to look again. A reason that is not true is worse than no
+# check at all. osv-scanner reports an ignore that no longer matches; delete it
+# then, so it cannot hide the same advisory coming back.
+
+# --- Build tools only: not in the built server ---
+
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249" # minimatch 10.2.6 (Medium, CVSS 6.9)
+reason = "Build-time only, never in the built server. The one path is nitropack 2.14.0 (a devDependency) -> archiver 8.0.0 -> readdir-glob 3.0.0 -> minimatch 10.2.6, checked with `npm ls minimatch --all` on 2026-12-01. nitropack imports archiver in one place, the zip step of one cloud deploy preset; this app builds with the node-server preset, and dist/server/ holds no copy of archiver, readdir-glob or minimatch. The fix is minimatch 11.0.1, a major, which readdir-glob 4.0.0 takes; archiver 8.0.0 asks for readdir-glob ^3.0.0, so the fix needs an archiver release or an override across a major in code this app never runs. Revisit when archiver moves to readdir-glob 4, or nitropack to such an archiver."

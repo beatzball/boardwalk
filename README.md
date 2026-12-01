@@ -5,10 +5,10 @@ in the browser and on your phone. Each card is a live chat you can read and
 reply to. The columns show what each agent needs from you. One bar starts new
 work as its own pane.
 
-**Status: design.** Nothing runs yet. The plan is in
-[`docs/airig/plans/`](docs/airig/plans/). The first code lands through pull
-requests, one phase at a time, and this file changes when there is something
-to install.
+**Status: design.** Nothing useful runs yet: the app builds and serves a
+placeholder page. The plan is in [`docs/airig/plans/`](docs/airig/plans/). The
+code lands through pull requests, one phase at a time, and this file changes
+when there is something to install.
 
 ## What it will be
 
@@ -35,6 +35,20 @@ to install.
 Read [AGENTS.md](AGENTS.md) first. It applies to people and to coding agents
 alike. In short: this repository is public, `main` changes only through a
 squash-merged pull request, and every pull request closes an issue.
+
+Node 24 (see `.nvmrc`) and npm:
+
+```sh
+npm ci            # install exactly the committed lockfile
+npm run dev       # the dev server, on http://127.0.0.1:3000
+npm run build     # the Nitro server, in dist/server/
+npm run preview   # serve that build on 127.0.0.1:3000; PORT=<n> moves it
+npm test          # build, typecheck, unit tests, and the loopback test
+```
+
+Both servers listen on `127.0.0.1` only. The built server refuses to start
+without a loopback host, so start it with `npm run preview` or set
+`NITRO_HOST=127.0.0.1`.
 
 ## License
 
