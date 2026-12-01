@@ -3,7 +3,9 @@
 First written 2026-09-29 against roost `0.6.1` and litro `0.17.2`. Revised
 2026-12-01 against roost `0.14.2` and litro `0.18.0`: the project was renamed
 to boardwalk, Phase 0 is done, fan-out moved into roost (D3), and the phases
-gained the ideas listed under each.
+gained the ideas listed under each. Brought up to date the same day for roost
+`0.15.1`: spawn into a worktree (R4) shipped in 0.15.0, fan-out (R9) is
+designed, and roost #311, which blocked it, is fixed in 0.15.1.
 
 ## 1. Verdict in one paragraph
 
@@ -31,13 +33,13 @@ and asked about like any other extension.
 | Context, API errors, an expired login | transcript `usage`, `isApiErrorMessage`, `error` fields | transcripts |
 | Send a prompt | `roost send --from board:<session>`; a board queue that sends one item when the pane is `done` or `idle` | roost R6 |
 | Stop | `roost answer --key escape` | roost R3 |
-| Approve, deny, answer a question or another dialog | `roost answer` with `--expect` | roost R3 |
+| Approve, deny, answer a question or another dialog | `roost answer` with `--expect`. An MCP form and a folder-trust dialog also badge the pane `blocked`; the board shows them and never types into them | roost R3; roost #106 (0.14.3); R4's trust watcher (0.15.0) |
 | Close | close macro, wait for the turn, then `roost close`; hold when the tree has uncommitted changes or a worktree is left | roost R8 |
 | Resume, fork, attach | `roost spawn` (and `roost revive` after a crash) | roost |
 | Rename | `/rename` live; for a closed chat, the harness's own rename record | transcripts |
 | Pin, order, unread | the board's store | boardwalk |
-| Dispatch new work | `roost spawn --cwd DIR --worktree` | roost R4 (#40) |
-| Fan-out and best-of-N | roost's fan-out verbs; the board shows each worker and compares results | roost R9 |
+| Dispatch new work | `roost spawn --worktree [--base REF] --cwd DIR`; `roost worktree list` and `remove` | roost R4 (#40, 0.15.0); roost #311 (0.15.1) |
+| Fan-out and best-of-N | `roost fanout new`, `add`, `wait`, `read`, `status`, `list`; the board shows each worker and compares results | roost R9 (#288) |
 | Sign-in status | `claude auth status --json`, `codex login status` | the CLIs |
 | File viewer and attachments | scoped reads (section 5); attachments under XDG state | boardwalk |
 | Remote access | Tailscale Serve first, Cloudflare Access second | D2 |
@@ -55,11 +57,13 @@ and asked about like any other extension.
 | Read a reply | `roost read [--turn N] [--json]` | the harness's own last message, kept whole on disk per turn, survives a closed pane |
 | See the screen | `roost screen` | |
 | Wait for an agent | `roost wait-done --turn N` | error, timeout and died are distinct exits |
-| State for five harnesses | hook-driven badges for claude, codex, opencode, copilot, pi | |
+| State for five harnesses | hook-driven badges for claude, codex, opencode, copilot, pi | each codex pane roost starts badges itself (0.14.4, #145); a codex typed by hand from Homebrew still shares one server (#297) |
 | Session identity | session id, cwd, harness and transcript path on each pane, in `status --json` | R1, shipped |
 | A stream of changes | `roost events` | R2, shipped |
 | Answer a dialog | `roost answer`, a person's verb, refused from an agent's pane | R3, shipped |
 | Close one agent | `roost close` | R8, shipped |
+| Start work in its own worktree | `roost spawn --worktree`, `roost worktree list` and `remove`; branches `roost/<name>-<suffix>`, based on the freshly fetched default branch | R4, shipped in 0.15.0 |
+| A dialog nobody reported | a watcher badges a folder-trust dialog `blocked` (0.15.0); an MCP form badges `blocked` (0.14.3); `send` refuses both | a person answers them |
 | Install hooks | `roost install` and roost-owned wiring, no edit to user config | |
 | Several machines | `roost ssh` | #85 designs the rest |
 | Install the board | `roost ext install <repo>` pinned to a SHA, `needs` shown before install, diff on update | |
@@ -86,17 +90,29 @@ and asked about like any other extension.
 | R1 | Session identity on the pane, in `status --json` | every card keys on session id, pane and transcript | shipped (#141) |
 | R2 | `roost events` | a push feed instead of polling | shipped (#98) |
 | R3 | `roost answer` with a dialog fingerprint | the human's verb for dialogs, kept out of the web app | shipped (#142, #93) |
-| R4 | `roost spawn --cwd DIR --worktree` | dispatch new work into its own worktree | open (#40) |
+| R4 | `roost spawn --cwd DIR --worktree` | dispatch new work into its own worktree | shipped (#40, 0.15.0) |
 | R5 | Subagent count and background-work badge | WORKING stays right while helpers run | shipped (#97, #188, #193) |
 | R6 | `roost send --from LABEL` | an audit trail of who sent what | shipped (#56) |
 | R7 | Turn-over from the transcript | a turn that is over reads as over | shipped (#95, #105) |
 | R8 | `roost close` | end one agent the harness's own way | shipped (#143) |
-| R9 | Fan-out: start N workers, wait for all, read each report | agents run it, so it is roost's job (D3) | open (#288) |
+| R9 | Fan-out: start N workers, wait for all, read each report | agents run it, so it is roost's job (D3) | designed (#288); its blocker #311 is fixed (0.15.1) |
+
+R9's design is roost's `docs/airig/specs/2026-12-01-worktree-spawn-and-fanout-design.md`:
+the verbs `roost fanout new|add|done|wait|read|status|list|forget`, a
+manifest per fan-out, a worker is done only when `roost fanout done` runs for
+it (a worker whose turn ends without it reads `idle`), and a worker whose pane
+closes reads `gone`, never in its first 15 seconds.
+
+Fixed on 2026-12-01 in 0.15.1: a send right after a spawn could answer a
+trust dialog that had not drawn yet (#311). `send` now waits for a freshly
+spawned pane and checks again before every key. The board needs roost 0.15.1
+or later from Phase 2 on.
 
 Still open in roost and worth doing before the phase that needs them:
-codex panes that share one hook process badge each other (#145); opencode 2
-has no transcript, so its cards need its server API (#152); a fresh pane is
-not listed before its first turn (#76); repository and branch per pane (#45).
+a fresh pane has no badge before its first turn (#76), which Phase 2 needs so
+the board can tell a new pane is ready; opencode 2 has no transcript, so its cards
+need its server API (#152); repository and branch per pane (#45); a codex typed by hand from
+Homebrew shares one server (#297).
 
 ### 4.2 In litro (none blocks Phase 1; not filed yet)
 
@@ -177,8 +193,9 @@ bump and changelog inside each feature PR.
 ### Phase 0: roost groundwork (done)
 
 R1, R2, R3, R5, R6, R7 and R8 shipped in roost 0.7.0 to 0.10.0, between
-2026-10-21 and 2026-10-24. R4 (#40) and R9 (fan-out, #288) are open; Phase 3 needs
-them.
+2026-10-21 and 2026-10-24. R4 (#40) shipped in 0.15.0 on 2026-12-01. R9
+(fan-out, #288) is designed; #311, which blocked it, is fixed in 0.15.1.
+Only Phase 3 needs R9.
 
 ### Phase 1: read-only board
 
@@ -215,7 +232,15 @@ Reply (`roost send`, with the board queue sending one item per turn when the
 pane is `done` or `idle`), stop (`roost answer --key escape`), approve, deny,
 questions and other dialogs (`roost answer`), close (macro, wait, `roost
 close`, with holds for uncommitted changes and a leftover worktree), resume
-and fork (`roost spawn`), rename, pin.
+and fork (`roost spawn`), rename, pin. Resume and fork start a new pane, so a
+reply sent right after must not land in a folder-trust dialog. roost 0.15.1
+(#311) makes `send` wait for a new pane to draw, but only for 15 s, and not
+for a command that prints before its harness draws. So the board does not rely
+on that wait alone: its first prompt to a new pane goes on the harness's
+command line where the harness takes one, and any other send to a new pane
+waits until roost reports the pane ready (a badge from the harness's own
+hook; roost #76 would give one at session start). A pane still unready, or
+`blocked`, gets nothing and shows as needing you.
 
 Also in this phase:
 
@@ -232,11 +257,19 @@ the audit row names the cookie session.
 
 ### Phase 3: dispatch, fan-out and best-of-N
 
-R4 and R9 in roost first. Then the dispatch bar, a directory picker with the
-allowlist, macros, and the fan-out view: one pill per worker with its live
-state, and the parent done only when every worker is done or gone.
+roost first: R9. R4 is there (0.15.0). Dispatch follows Phase 2's rule for a
+new pane: the first prompt on the command line, no send until roost reports
+the pane ready, never on roost's 15 s wait alone (#311 narrowed the race in
+0.15.1; #76 would close it). Then the dispatch bar
+over `roost spawn --worktree`, a directory picker with the allowlist, macros,
+and the fan-out view over `roost fanout status --json` and `roost events`:
+one pill per worker with its live state (`working`, `idle`, `done`, `gone`),
+and the parent done only when every worker is done or gone. A new agent that
+stops on a folder-trust dialog shows as needing you; the board never answers
+that dialog itself.
 **Best-of-N across harnesses**: one prompt to Claude Code, Codex and
-opencode, each in its own worktree; compare the size of the change, tests,
+opencode, each in its own worktree (`roost fanout new --worktree`, then one
+`roost fanout add` per harness); compare the size of the change, tests,
 tokens and time side by side; keep one and close the rest. An origin mark on
 each pane (board, phone, terminal, agent).
 
@@ -354,11 +387,13 @@ in use, record it in `docs/findings.md`, and only then build on it.
 - Claude Code: how a prompt taken mid-turn, a task notification and the input
   queue appear in the transcript.
 - Claude Code: `--session-id` and `--name` at launch, and forking under a new
-  id.
+  id. roost measured the launch flags on 2026-12-01 (M4 in its
+  worktree-and-fan-out spec); boardwalk relies on roost for them.
 - Claude Code: whether a permission prompt can be open while the transcript
   does not yet hold its tool call.
-- Codex: which keys approve and deny, how a paste submits, how sessions are
-  named, and whether several clients can share one `app-server`.
+- Codex: which keys approve and deny, how a paste submits, and how sessions
+  are named. Shared `app-server` hooks: roost 0.14.4 starts codex with
+  `--no-daemon` in its panes (#145), so each codex pane reports for itself.
 - Both: how an expired login and a server error appear in the transcript.
 
 ## 11. What is out of scope, on purpose

@@ -113,9 +113,10 @@ board against it once it lands. Do not work around it here.
 
 Session state comes from roost (`status --json`, `read --json`, `events`),
 from the harnesses' own transcripts, and from `claude agents --json` on every
-poll. The store holds only what nothing else records: pins, the board's own
-queue, dispatch intent, fan-out manifests, settings, browser sessions and the
-audit log. Deleting it must lose no session and no conversation.
+poll. The store holds only what nothing else records: pins, unread marks,
+the board's own queue, dispatch intent, devices, settings, browser sessions
+and the audit log. Fan-out manifests are roost's (`roost fanout`), not the
+board's. Deleting the store must lose no session and no conversation.
 
 ## 9. Tests
 
