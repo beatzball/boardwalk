@@ -1,0 +1,187 @@
+/**
+ * The board's servers listen on loopback and nowhere else.
+ *
+ * Reaching the board means driving every agent on the machine, so a server
+ * that answers on the LAN address is a hole, not a convenience. Remote access
+ * goes through Tailscale or Cloudflare Access later, never a socket open to
+ * the network. The bind comes from the npm scripts in package.json (NITRO_HOST
+ * for `preview`, HOST for `dev`), so these tests start the servers through
+ * those same scripts. Neither default is safe to lean on: the built server
+ * listens on every interface with no host set, and the dev server does too
+ * inside a container.
+ *
+ * Each case asks the LAN address for the page and expects the connection to
+ * be refused at the socket. A refusal proves nothing on its own: a firewall,
+ * or an address this machine cannot reach, refuses too. So the planted
+ * control opens a listener on every interface and must be reachable at that
+ * same LAN address. If the control fails, the refusal checks are void.
+ *
+ * Needs `npm run build` first for the built server; `npm test` does that.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { connect, createServer, type AddressInfo } from 'node:net';
+import { networkInterfaces } from 'node:os';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const PAGE_TEXT = 'boardwalk: nothing to show yet';
+
+/**
+ * The first IPv4 address on a non-loopback interface. BOARDWALK_TEST_LAN_ADDR
+ * overrides it where the first one is not the right one to ask.
+ */
+function lanAddress(): string {
+  const override = process.env.BOARDWALK_TEST_LAN_ADDR;
+  if (override) return override;
+  for (const addrs of Object.values(networkInterfaces())) {
+    for (const a of addrs ?? []) {
+      if (a.family === 'IPv4' && !a.internal) return a.address;
+    }
+  }
+  // Failing beats skipping: a green run that checked nothing is the one
+  // result this file must never produce.
+  throw new Error(
+    'No non-loopback IPv4 address on this machine, so the LAN refusal cannot be tested. ' +
+      'Set BOARDWALK_TEST_LAN_ADDR to one.',
+  );
+}
+
+/** A port nothing holds right now, chosen by the kernel. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+/** Resolves with 'connected' or the socket error's code, e.g. 'ECONNREFUSED'. */
+function tryConnect(host: string, port: number): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port });
+    socket.setTimeout(5_000);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve('connected');
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolve('timeout');
+    });
+    socket.once('error', (err: NodeJS.ErrnoException) => resolve(err.code ?? String(err)));
+  });
+}
+
+const children: ChildProcess[] = [];
+
+/**
+ * Start `npm run <script> -- --port <port>` in its own process group, so the
+ * whole tree (npm, litro, nitro, the dev worker) can be stopped at once.
+ */
+function startScript(script: string, port: number): { child: ChildProcess; output: () => string } {
+  let output = '';
+  const child = spawn('npm', ['run', script, '--', '--port', String(port)], {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // PORT and HOST from the caller's shell must not decide the outcome: the
+    // script sets the host itself, and the port is passed as a flag.
+    env: { ...process.env, PORT: undefined, HOST: undefined, NITRO_HOST: undefined, NITRO_PORT: undefined },
+  });
+  child.stdout?.on('data', (d) => (output += d));
+  child.stderr?.on('data', (d) => (output += d));
+  children.push(child);
+  return { child, output: () => output };
+}
+
+/** Wait until loopback serves the page, or fail with what the server printed. */
+async function waitForPage(
+  port: number,
+  started: { child: ChildProcess; output: () => string },
+  limitMs: number,
+): Promise<string> {
+  const deadline = Date.now() + limitMs;
+  let last = '';
+  while (Date.now() < deadline) {
+    if (started.child.exitCode !== null) {
+      throw new Error(`The server exited with ${started.child.exitCode} before serving:\n${started.output()}`);
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/`);
+      const body = await res.text();
+      if (res.status === 200 && body.includes(PAGE_TEXT)) return body;
+      last = `HTTP ${res.status}`;
+    } catch (err) {
+      last = String((err as Error).cause ?? err);
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`No page on 127.0.0.1:${port} within ${limitMs} ms (last: ${last}):\n${started.output()}`);
+}
+
+afterEach(() => {
+  for (const child of children.splice(0)) {
+    if (child.pid !== undefined && child.exitCode === null) {
+      try {
+        process.kill(-child.pid, 'SIGTERM');
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+});
+
+describe('the LAN address is reachable from here (planted control)', () => {
+  it('connects to a listener on every interface', async () => {
+    const lan = lanAddress();
+    const server = createServer((s) => s.end());
+    await new Promise<void>((resolve) => server.listen(0, '0.0.0.0', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      expect(await tryConnect(lan, port)).toBe('connected');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('the built entry started by hand', () => {
+  it('refuses to start without a loopback host', async () => {
+    const port = await freePort();
+    // What nitro's build log suggests: `node dist/server/server/index.mjs`.
+    // With no host set, nitro would listen on every interface;
+    // server/plugins/loopback-only.ts must stop it first.
+    const child = spawn(process.execPath, ['dist/server/server/index.mjs'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PORT: String(port), HOST: undefined, NITRO_HOST: undefined, NITRO_PORT: undefined },
+    });
+    children.push(child);
+    let output = '';
+    child.stdout?.on('data', (d) => (output += d));
+    child.stderr?.on('data', (d) => (output += d));
+    const code = await new Promise<number | null>((resolve) => child.once('exit', resolve));
+
+    expect(code).not.toBe(0);
+    expect(output).toContain('boardwalk listens on 127.0.0.1 only');
+    expect(await tryConnect('127.0.0.1', port)).toBe('ECONNREFUSED');
+  });
+});
+
+// The order matters: preview first. `litro dev` empties dist/server/ when it
+// starts (nitro prepares its output directory, and dev and build share it), so
+// the built server is gone once the dev case has run.
+describe.each([
+  // The built server: what `roost board` will run.
+  { script: 'preview', limitMs: 30_000 },
+  // The dev server: one port, Vite inside it. Its first page is slower.
+  { script: 'dev', limitMs: 75_000 },
+])('npm run $script', ({ script, limitMs }) => {
+  it('serves the page on 127.0.0.1 and refuses the LAN address', async () => {
+    const lan = lanAddress();
+    const port = await freePort();
+    const started = startScript(script, port);
+
+    const body = await waitForPage(port, started, limitMs);
+    expect(body).toContain(PAGE_TEXT);
+
+    expect(await tryConnect(lan, port)).toBe('ECONNREFUSED');
+  });
+});
