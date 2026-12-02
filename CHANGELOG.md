@@ -87,8 +87,10 @@ the conventions the code will follow.
   with its state in a solid pill. Column names are big, over a bar in the
   column's colour. Colour, type, space, shape, elevation and motion come
   from one set of style tokens, light and dark, which the detail page shares.
-  Text meets WCAG AA contrast in both themes, and reduced motion turns the
-  one animation off. No fonts or files come from the network.
+  Text meets WCAG AA contrast in both themes, a focus ring 3:1 even on a
+  coloured card, and reduced motion turns the one animation off. The five
+  columns share the width of any screen 1024 px wide or more, and stack on
+  a narrower one. No fonts or files come from the network.
 - The board page at 60 cards is less than half its old size, 220 KiB of
   HTML instead of 496 KiB: the cards now share one stylesheet in each
   column, where each card used to carry its own copy (#55).

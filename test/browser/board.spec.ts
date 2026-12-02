@@ -139,6 +139,48 @@ test('a hidden tab closes the stream, and showing it again opens a new one', asy
   await expectShown(cardIn(page, 'Idle', 'after-the-tab'));
 });
 
+/**
+ * Every column of the board lies inside the screen's width: drawn, in the
+ * viewport, and with its right edge on screen, not just a sliver of it.
+ */
+async function expectEveryColumnAcross(page: Page): Promise<void> {
+  const width = page.viewportSize()!.width;
+  for (const name of COLUMN_NAMES) {
+    await expectShown(column(page, name));
+    const box = await column(page, name).boundingBox();
+    expect(box, `${name} has a box`).not.toBeNull();
+    expect(box!.x, `${name} starts on screen`).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width, `${name} ends on a ${width} px screen`).toBeLessThanOrEqual(width);
+  }
+}
+
+test('every column fits across a 1024 px and a 1200 px screen (PR #85 review)', async ({ page, board }) => {
+  for (const width of [1024, 1200]) {
+    await page.setViewportSize({ width, height: 800 });
+    const stream = await openBoard(page, board.url);
+    stream.send(hello(await modelOf(page), threeCards()));
+    await expectShown(cardIn(page, 'Done', 'done-agent'));
+    await expectEveryColumnAcross(page);
+  }
+
+  // Planted control, must fail the check: a minimum width that five
+  // columns cannot share on a 1200 px screen, as the board had before
+  // (14rem with the old, wider gaps), pushes DONE past the edge.
+  await page.evaluate(() => {
+    for (const home of document.querySelectorAll('page-home')) {
+      for (const col of home.shadowRoot?.querySelector('bw-board')?.shadowRoot?.querySelectorAll('bw-column') ?? []) {
+        (col as HTMLElement).style.minWidth = '16rem';
+      }
+    }
+  });
+  const failure = await expectEveryColumnAcross(page).then(
+    () => null,
+    (err: Error) => err,
+  );
+  expect(failure, 'the check passed with DONE past the edge').not.toBeNull();
+  expect(failure?.message).toMatch(/Done ends on a 1200 px screen/);
+});
+
 test('planted control, must fail the check: the columns are hidden', async ({ page, board }) => {
   const stream = await openBoard(page, board.url);
   const model = await modelOf(page);

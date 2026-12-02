@@ -2,8 +2,9 @@
  * The board: a line that says whether it is live, the warnings, the notice
  * when live updates stopped, and the columns (card spec, sections 7 and 10).
  *
- * Columns sit side by side on a wide screen and stack on a narrow one,
- * ATTENTION first either way. The board renders the same from the server's
+ * Columns sit side by side on a screen 1024 px wide or more, sharing the
+ * width, and stack on a narrower one, ATTENTION first either way. Below
+ * 1024 px five columns are too narrow to read (PR #85 review). The board renders the same from the server's
  * snapshot and from the live feed; only the live line and the greying
  * differ.
  */
@@ -71,9 +72,11 @@ export class BwBoard extends LitElement {
         align-items: stretch;
         transition: opacity var(--bw-quick), filter var(--bw-quick);
       }
+      /* Every column takes an equal share of the row, and shrinks with it:
+         a minimum width pushed DONE off a 1200 px screen (PR #85 review). */
       .columns > bw-column {
         flex: 1 1 0;
-        min-width: 14rem;
+        min-width: 0;
       }
       /* An old board is never shown as current: greyed at once after a drop,
          and after a short wait while a returning tab catches up, so a quick
@@ -87,16 +90,23 @@ export class BwBoard extends LitElement {
         filter: grayscale(1);
         transition-delay: 1.5s;
       }
-      @media (max-width: 47.99rem) {
+      /* A row of five that only just fits: closer gaps and edges. */
+      @media (min-width: 64rem) and (max-width: 79.99rem) {
+        :host {
+          padding-left: var(--bw-space-4);
+          padding-right: var(--bw-space-4);
+        }
+        .columns {
+          gap: var(--bw-space-3);
+        }
+      }
+      @media (max-width: 63.99rem) {
         :host {
           padding: var(--bw-space-4) var(--bw-space-3) var(--bw-space-6);
         }
         .columns {
           flex-direction: column;
           gap: 1.75rem;
-        }
-        .columns > bw-column {
-          min-width: 0;
         }
       }
     `,

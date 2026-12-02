@@ -166,6 +166,13 @@ export const cardStyles = css`
       box-shadow: 0 0 0 0.5rem color-mix(in srgb, var(--fill) 45%, transparent);
     }
   }
+  /* Narrower cards in a row of five that only just fits (bw-board.ts). */
+  @media (min-width: 64rem) and (max-width: 79.99rem) {
+    .card {
+      padding-left: var(--bw-space-3);
+      padding-right: var(--bw-space-3);
+    }
+  }
   /* A session outside roost: drawn, but plainly not one the board can reach. */
   .card.outside {
     --ink: var(--bw-muted);

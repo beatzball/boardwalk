@@ -100,6 +100,18 @@ describe('what a card shows when a field is unknown', () => {
     expect(plainMarks('a lone ` backtick?')).toBe('a lone ` backtick?');
   });
 
+  it('plainMarks reads the whole line: bold or italic around a code span loses its marks too', () => {
+    // A peck question that names a command (PR #85 review).
+    expect(plainMarks('**Q1 · What about `npm test`**')).toBe('Q1 · What about npm test');
+    expect(reasonText(card({ chip: 'waiting', reason: '**Q1 · What about `npm test`**' }))).toBe(
+      'Q1 · What about npm test',
+    );
+    expect(plainMarks('*run `ls **/*.ts` first?*')).toBe('run ls **/*.ts first?');
+    expect(plainMarks('_`a_b`_ or `c` and **`d`**?')).toBe('a_b or c and d?');
+    // A line that already holds a placeholder character is left as written.
+    expect(plainMarks('**odd \uE000 line**')).toBe('**odd \uE000 line**');
+  });
+
   it('context: the token count with no bar when the window is unknown; nothing with no count', () => {
     expect(contextView(null)).toBeNull();
     expect(contextView({ used: 45_000, window: null })).toEqual({ text: '45k tokens', fraction: null });

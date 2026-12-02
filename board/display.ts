@@ -96,27 +96,34 @@ export function replyText(card: Card): string {
   return card.reply ? card.reply.text : 'no reply recorded';
 }
 
+/** Stands in for a code span while the marks around it are read; tmux and agents never write these. */
+const CODE_OPEN = '\uE000';
+const CODE_CLOSE = '\uE001';
+
 /**
  * A line of Markdown as plain words: the marks around bold, italic and code
  * (`**`, `__`, `*`, `_`, backticks) go, and the words stay (#77). A mark
  * that opens nothing stays as written, so `a * b` and `snake_case` are left
  * alone, and nothing inside a code span is read as a mark: `` `ls *.ts` ``
  * keeps its `*`. Only for display; the stored line keeps its marks.
+ *
+ * The whole line is read at once, so bold around a code span, as in
+ * `` **Q1 · What about `npm test`** ``, loses its marks too: each code span
+ * is set aside as a placeholder, the marks are read, and the code's text is
+ * put back.
  */
 export function plainMarks(line: string): string {
-  // Code spans first: the text between backticks is taken as it is.
-  return line
-    .split(/(`[^`]+`)/)
-    .map((part, i) =>
-      i % 2 === 1
-        ? part.slice(1, -1)
-        : part
-            .replace(/\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*/g, '$1')
-            .replace(/(^|\W)__(?=[^\s_])(.+?)(?<=[^\s_])__(?=\W|$)/g, '$1$2')
-            .replace(/(?<!\*)\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\*)/g, '$1')
-            .replace(/(^|\W)_(?=[^\s_])(.+?)(?<=[^\s_])_(?=\W|$)/g, '$1$2'),
-    )
-    .join('');
+  // A line that already holds a placeholder character is left as written:
+  // it could not be told apart from the code spans set aside.
+  if (line.includes(CODE_OPEN) || line.includes(CODE_CLOSE)) return line;
+  const code: string[] = [];
+  const marked = line.replace(/`([^`]+)`/g, (_, text: string) => `${CODE_OPEN}${code.push(text) - 1}${CODE_CLOSE}`);
+  return marked
+    .replace(/\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*/g, '$1')
+    .replace(/(^|\W)__(?=[^\s_])(.+?)(?<=[^\s_])__(?=\W|$)/g, '$1$2')
+    .replace(/(?<!\*)\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\*)/g, '$1')
+    .replace(/(^|\W)_(?=[^\s_])(.+?)(?<=[^\s_])_(?=\W|$)/g, '$1$2')
+    .replace(new RegExp(`${CODE_OPEN}(\\d+)${CODE_CLOSE}`, 'g'), (_, i: string) => code[Number(i)]!);
 }
 
 /**

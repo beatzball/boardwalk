@@ -15,7 +15,8 @@
  * with macOS and iOS; anywhere else the system face takes its place.
  *
  * Contrast: every text colour below meets WCAG AA (4.5:1) on the background
- * it is drawn on, in both themes. Check a new pair before adding it.
+ * it is drawn on, and every focus ring 3:1, in both themes. The pairs are
+ * checked in test/tokens.test.ts: add a new pair there when you add one here.
  */
 import { css } from 'lit';
 
@@ -223,6 +224,13 @@ export const stateStyles = css`
     --chip: var(--ink);
     --chip-on: var(--fill);
     --reason: var(--ink);
+  }
+  /* Keyboard focus on a lit element: the page's blue ring all but vanishes
+     on amber and red in the dark theme (about 1.1:1), so the ring takes the
+     element's own ink, at least 3:1 on its fill (test/tokens.test.ts). */
+  [data-lit] a:focus-visible,
+  [data-lit] button:focus-visible {
+    outline-color: var(--ink);
   }
 
   .chip {
