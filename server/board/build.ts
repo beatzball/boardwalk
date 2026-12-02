@@ -21,7 +21,7 @@
 import { basename } from 'node:path';
 import type { Card, CardPane, CardReply, Chip, Column, Group } from '../../board/card.js';
 import { ageText, backgroundText } from '../../board/display.js';
-import { isKnownState, type Dialog, type DialogAnswer, type FleetPane, type OutsideSession } from '../fleet/index.js';
+import { isKnownState, type Dialog, type DialogAnswer, type FleetPane, type OutsideSession, type RoostEvent } from '../fleet/index.js';
 import { readsTranscript, type TranscriptSummary } from '../transcript/index.js';
 
 /**
@@ -101,15 +101,14 @@ export function paneKey(pane: Pick<FleetPane, 'roostId' | 'id'>): string {
 }
 
 /**
- * What one status read says for row 2: a shell has the pane, and no harness
- * process is alive in the pane's process tree. A harness that runs a shell
- * command in the foreground, or a script that runs a harness, also shows a
- * shell, so the shell alone does not prove the agent left (issue #93). When
- * the process check could not run (`agentsAlive` is `null`), the shell is all
- * the evidence there is, and it decides, as before the check.
+ * A harness can leave a shell in the foreground while it works (issue #93).
+ * A clock step can make roost report a live agent as gone (roost#371), so
+ * check the process tree unless roost confirms the agent is alive. When the
+ * check has no process evidence, the shell alone decides.
  */
-export function agentLeft(pane: Pick<FleetPane, 'shell' | 'agentsAlive'>): boolean {
-  return pane.shell && (pane.agentsAlive === null || pane.agentsAlive.length === 0);
+export function agentLeft(pane: Pick<FleetPane, 'shell' | 'agentAlive' | 'agentsAlive'>): boolean {
+  if (!pane.shell || pane.agentAlive === true) return false;
+  return pane.agentsAlive === null || pane.agentsAlive.length === 0;
 }
 
 /** Facts for a pane just read, with nothing from an event line yet. */
@@ -327,7 +326,7 @@ export function paneCard(f: PaneFacts, nowMs: number, home: string, project: str
 }
 
 /** Row 1: explain an unexpected close, or return null to remove the card. */
-export function diedReason(from: string | null, reason: string): string | null {
+export function diedReason({ from, reason, exitStatus, exitSignal }: RoostEvent): string | null {
   if (from !== 'working' && from !== 'blocked' && from !== 'error') return null;
   let detail: string;
   switch (reason) {
@@ -338,10 +337,13 @@ export function diedReason(from: string | null, reason: string): string | null {
     case 'kill-session':
       return null;
     case 'exited':
-      // roost does not give an exit status yet (#360). A program can finish
-      // while its badge still says working.
-      if (from === 'working') return null;
-      detail = 'the pane program exited';
+      // Normal quits can leave a stale working badge. Only exit evidence
+      // distinguishes these from a crash during a turn.
+      if (exitSignal !== null) detail = `stopped by signal ${exitSignal}`;
+      else if (exitStatus === 0) return null;
+      else if (exitStatus !== null) detail = `exited with status ${exitStatus}`;
+      else if (from === 'working') return null;
+      else detail = 'the pane program exited';
       break;
     case 'server-gone':
       detail = 'the roost server stopped';

@@ -40,10 +40,9 @@ export interface FleetReaderOptions {
   /** The timeouts of spec section 3, for a test that cannot wait 10 s. */
   timeouts?: Partial<Timeouts>;
   /**
-   * Whether to read the process table for row 2 (processes.ts). Default
-   * true. Off, `ps` never runs and every pane's `agentsAlive` is `null`, so
-   * row 2 falls back to the shell alone: the planted control of the row 2
-   * test (issue #93).
+   * Whether to read the process table when a pane needs it. Default true.
+   * Off, `ps` never runs, so row 2 falls back to the shell alone unless
+   * roost reports a live agent: the planted control for issue #93.
    */
   processCheck?: boolean;
 }
@@ -97,23 +96,11 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
     // `claude agents` runs beside the status read, not after it, so its
     // 0.6 s every 30 s does not lengthen the read the board waits on.
     const outsideDone = refreshOutside();
-    // `ps` runs beside the status read too, once per read and never per
-    // pane: about 0.1 s for 1,600 processes, inside the status read's 0.7 to
-    // 1.2 s (docs/findings.md, "Row 2 on the live fleet").
-    const [status, options, ps] = await Promise.all([
+    const [status, options] = await Promise.all([
       runChild(target.roost, ['status', '--json'], { env: target.env, timeoutMs: timeouts.status }),
       runChild('tmux', [target.flag, target.socket, 'list-panes', '-a', '-F', fmt.format], { env: target.env, timeoutMs: timeouts.options }),
-      processCheck ? runChild('ps', PS_ARGS, { env: target.env, timeoutMs: timeouts.ps }) : null,
     ]);
     const warnings: FleetWarning[] = [];
-    let table: ProcessTable | null = null;
-    if (ps && ps.outcome === 'ok') table = parsePs(ps.stdout);
-    else if (ps) {
-      warnings.push({
-        code: 'read-failed',
-        text: `${describeFailure('ps', ps, timeouts.ps)}, so a shell in a working pane is read as its agent having left`,
-      });
-    }
 
     let ok = false;
     if (status.outcome !== 'ok') {
@@ -136,10 +123,17 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
         if (options.outcome !== 'ok') {
           warnings.push({ code: 'read-failed', text: describeFailure('the pane options (tmux list-panes)', options, timeouts.options) });
         }
+        const cards = doc.panes.filter(isCardPane);
+        let table: ProcessTable | null = null;
+        if (processCheck && cards.some((p) => byId(p)?.pid != null && needsProcessTree(p))) {
+          const ps = await runChild('ps', PS_ARGS, { env: target.env, timeoutMs: timeouts.ps });
+          if (ps.outcome === 'ok') table = parsePs(ps.stdout);
+          else warnings.push({ code: 'read-failed', text: describeFailure('ps', ps, timeouts.ps) });
+        }
         lastStatus = {
           at: startedAt,
           running: true,
-          panes: doc.panes.map((p) => toFleetPane(p, byId(p), table)).filter(isCardPane).sort(layoutOrder),
+          panes: cards.map((p) => toFleetPane(p, byId(p), table)).sort(layoutOrder),
           ids: Object.fromEntries(doc.panes.map((p) => [p.id, p.roostId])),
           sessionIds: doc.panes.map((p) => p.sessionId).filter((s): s is string => s !== null),
         };
@@ -272,6 +266,12 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
       );
     },
   };
+}
+
+function needsProcessTree(p: StatusPane): boolean {
+  if (p.shell && p.agentAlive !== true && (p.state === 'working' || p.state === 'blocked')) return true;
+  // Liveness alone cannot say which harness is behind a Codex transcript (roost#315).
+  return p.transcript !== null && (p.harness || p.command) === 'codex';
 }
 
 function toFleetPane(p: StatusPane, options: PaneOptions | null, table: ProcessTable | null): FleetPane {

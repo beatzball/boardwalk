@@ -129,9 +129,30 @@ describe('the model against a real roost', () => {
       reason: 'died: the pane closed while it was blocked (the pane program exited)',
     });
   });
+
+  it('keeps a working pane that exits 1 and removes one that exits 0 (#109)', async (ctx) => {
+    ctx.skip(!(await server.tmuxSupportsExitStatus()), 'Native exit details require tmux 3.6 or later');
+    const crash = await server.spawnAgent({ name: 'exit-one', captureExit: true });
+    const normal = await server.spawnAgent({ name: 'exit-zero', captureExit: true });
+    await crash.working();
+    await normal.working();
+    const { key: crashedKey } = await cardUntil(crash, (c) => c.column === 'working', 'exit-one in WORKING');
+    const { key: normalKey } = await cardUntil(normal, (c) => c.column === 'working', 'exit-zero in WORKING');
+
+    expect(await crash.close(1)).toMatchObject({ from: 'working', reason: 'exited', exit_status: 1, exit_signal: null });
+    const died = await cardUntil(crash, (c) => c.group === 'ended', 'exit-one in Ended unexpectedly');
+    expect(died).toMatchObject({ key: crashedKey, column: 'done', chip: 'failed',
+      reason: 'died: the pane closed while it was working (exited with status 1)',
+    });
+    expect(source.target(crashedKey)).toMatchObject({ open: false, card: { reason: died.reason } });
+
+    expect(await normal.close(0)).toMatchObject({ from: 'working', reason: 'exited', exit_status: 0, exit_signal: null });
+    await waitFor(() => changes.some((c) => c.t === 'gone' && c.key === normalKey), { what: 'exit-zero to leave the board' });
+    expect(cardOf(normal)).toBeUndefined();
+  });
 });
 
-describe('row 2 against real process trees (#93)', () => {
+describe('row 2 against real process trees (#93, #109)', () => {
   const DIED = 'died: the agent left and a shell has the pane';
   const SHELL = /^(sh|bash|dash|zsh|fish)$/;
 
@@ -158,8 +179,14 @@ describe('row 2 against real process trees (#93)', () => {
     await agent.working();
     const pane = await agent.foreground(120);
     expect(pane.state).toBe('working');
+    expect(pane.agent_alive).toBe(true);
+    expect(await cardAfterReads(agent, 3, false)).toMatchObject({ column: 'working', chip: 'working', reason: null });
+
+    // Simulate a pane with no process stamp so this also exercises the
+    // fallback on roost that cannot report liveness for a particular pane.
+    expect((await server.tmux(['set-option', '-pu', '-t', agent.pane, '@roost-agent-process'])).code).toBe(0);
     const snap = await createFleetReader({ env }).read();
-    expect(snap.panes.find((p) => p.id === agent.pane)).toMatchObject({ shell: true, agentsAlive: ['claude'] });
+    expect(snap.panes.find((p) => p.id === agent.pane)).toMatchObject({ shell: true, agentAlive: null, agentsAlive: ['claude'] });
     // Three reads in a row with the shell in the pane, where row 2 needs two.
     expect(await cardAfterReads(agent, 3)).toMatchObject({ column: 'working', chip: 'working', reason: null });
 
@@ -171,7 +198,8 @@ describe('row 2 against real process trees (#93)', () => {
   it('marks an agent that exits and leaves its shell as died', async () => {
     const agent = await server.spawnAgent({ name: 'left-agent', processName: 'claude' });
     await agent.working();
-    await agent.die();
+    expect((await agent.die()).agent_alive).toBe(false);
+    expect(await cardAfterReads(agent, 1)).toMatchObject({ column: 'working', chip: 'working' });
     expect(await cardAfterReads(agent, 2)).toMatchObject({ column: 'attention', chip: 'failed', reason: DIED });
   });
 });
@@ -183,12 +211,12 @@ describe("a recorded reply, for a harness whose transcript the board does not re
     // roost's own Stop hook records the reply and sets the badge in one call,
     // so the line that ends the turn names that turn.
     await agent.run(`hook done --stop-hook stop.json ${JSON.stringify({ last_assistant_message: 'All tests pass. Merge it?' })}`);
-    await agent.expectState('done');
-    const line = (await server.events(agent.pane)).filter((e) => e.to === 'done').at(-1)!;
-    expect(line.turn).toBe(1);
+    await agent.expectState('asking');
+    const line = (await server.events(agent.pane)).find((e) => e.to === 'asking');
+    expect(line).toMatchObject({ from: 'working', reason: 'question', turn: 1 });
 
     // What roost answers for that turn: the record.
-    const read = await server.roost(['read', '--json', '--turn', String(line.turn), agent.pane]);
+    const read = await server.roost(['read', '--json', '--turn', String(line!.turn), agent.pane]);
     expect(JSON.parse(read.stdout)).toMatchObject({ source: 'record', stale: false, text: 'All tests pass. Merge it?' });
 
     // And the card shows it, and asks its question in WAITING (row 11).

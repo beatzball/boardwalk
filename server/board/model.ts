@@ -177,7 +177,7 @@ export class FleetModel {
 
   private keepDied(e: RoostEvent, nowMs: number, entry?: Entry): void {
     if (nowMs - e.ts * 1000 >= DIED_FOR_MS) return;
-    const reason = diedReason(e.from, e.reason);
+    const reason = diedReason(e);
     if (reason === null) return;
     const base = entry
       ? this.cardOf(entry, nowMs)

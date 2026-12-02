@@ -3,11 +3,9 @@
  * event line", the event log read at start, and a pane a status read no
  * longer lists. Over the recorded status document and event lines.
  */
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Card } from '../board/card.js';
 import { DIED_FOR_MS, FleetModel } from '../server/board/model.js';
-import { parseEvent } from '../server/fleet/events.js';
 import { event, options, recordedEvents, recordedPane, recordedPanes, snapshot, summaryOf } from './lib/fleet-facts.js';
 
 const NOW = 1_796_183_200_000;
@@ -83,6 +81,21 @@ describe('a status read', () => {
     expect(only(model).chip).toBe('working');
     model.applySnapshot(snapshot([gone]));
     expect(only(model)).toMatchObject({ chip: 'failed', reason: 'died: the agent left and a shell has the pane' });
+  });
+
+  it.each([
+    { evidence: 'a live harness', agentsAlive: ['claude'], expected: { column: 'working', chip: 'working' } },
+    { evidence: 'no live harness', agentsAlive: [], expected: { column: 'attention', chip: 'failed' } },
+    { evidence: 'an unavailable process tree', agentsAlive: null, expected: { column: 'attention', chip: 'failed' } },
+  ])('handles agent_alive false with $evidence over two reads', ({ agentsAlive, expected }) => {
+    const gone = recordedPanes('status-agent-alive.json').find((p) => p.windowName === 'agent-gone')!;
+    expect(gone).toMatchObject({ shell: true, agentAlive: false });
+    const pane = { ...gone, agentsAlive };
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot([pane]));
+    expect(only(model)).toMatchObject({ column: 'working', chip: 'working' });
+    model.applySnapshot(snapshot([pane]));
+    expect(only(model)).toMatchObject(expected);
   });
 });
 
@@ -186,7 +199,8 @@ describe('applying an event line (section 9)', () => {
 });
 
 describe("roost's asking badge (#80)", () => {
-  const [asking] = recordedPanes('status-asking.json');
+  const askingPanes = recordedPanes('status-asking.json').filter((p) => p.state === 'asking');
+  const asking = askingPanes.find((p) => p.windowName === 'question')!;
   const lines = recordedEvents('events-asking.ndjson');
 
   it('shows an asking status without reply text, then uses the transcript when available', async () => {
@@ -211,24 +225,24 @@ describe("roost's asking badge (#80)", () => {
     });
   });
 
-  it('follows asking transitions and removes a closed asking pane', async () => {
-    const model = modelOf('%1');
-    model.factsOf('%1')!.summary = await summaryOf('claude-turn-question.jsonl', lines[0]!.ts);
-
-    const expectedChips = ['waiting', 'working', 'waiting', 'waiting', 'waiting'];
-    for (const [index, chip] of expectedChips.entries()) {
-      model.applyEvent(lines[index]!, NOW);
-      expect(only(model)).toMatchObject({
-        chip,
-        reason: chip === 'waiting' ? 'Should I open a pull request?' : null,
-      });
+  it.each(['question', 'peck', 'ask'])('follows the recorded asking transitions for %s', (reason) => {
+    const enter = lines.find((e) => e.to === 'asking' && e.reason === reason)!;
+    const leave = lines.find((e) => e.pane === enter.pane && e.from === 'asking')!;
+    const pane = askingPanes.find((p) => p.id === enter.pane)!;
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot([{ ...pane, state: enter.from }]));
+    model.applyEvent(enter, NOW);
+    expect(only(model)).toMatchObject({ chip: 'waiting', column: 'waiting', reason: null, turn: enter.turn });
+    model.applyEvent(leave, NOW);
+    if (reason === 'ask') {
+      expect(leave.event).toBe('closed');
+      expect(model.cards(NOW)).toEqual([]);
+      const restarted = new FleetModel(HOME);
+      restarted.applyLog([enter, leave], NOW);
+      expect(restarted.cards(NOW)).toEqual([]);
+    } else {
+      expect(only(model)).toMatchObject({ chip: 'working', column: 'working', reason: null });
     }
-    model.applyEvent(lines.at(-1)!, NOW);
-    expect(model.cards(NOW)).toEqual([]);
-
-    const restarted = new FleetModel(HOME);
-    restarted.applyLog(lines, NOW);
-    expect(restarted.cards(NOW)).toEqual([]);
   });
 });
 
@@ -277,23 +291,28 @@ describe('the event log, read once at start (step 1)', () => {
   });
 });
 
-describe('close reasons recorded from roost 0.18.0 (#69)', () => {
-  const lines = readFileSync(new URL('./fixtures/roost/events-closed.ndjson', import.meta.url), 'utf8')
-    .trim().split('\n').map(parseEvent);
+describe('recorded close reasons (#69, #109)', () => {
+  const lines = [...recordedEvents('events-closed.ndjson'), ...recordedEvents('events-exit-status.ndjson')];
 
   it.each([
-    ['working', 'roost close', null],
-    ['working', 'roost close --force', null],
-    ['working', 'kill-pane', null],
-    ['working', 'kill-window', null],
-    ['working', 'kill-session', null],
-    ['working', 'exited', null],
-    ['blocked', 'exited', 'died: the pane closed while it was blocked (the pane program exited)'],
-    ['error', 'exited', 'died: the pane closed while it was in error (the pane program exited)'],
-    ['working', 'unknown', 'died: the pane closed while it was working (roost could not determine the close reason)'],
-    ['working', 'server-gone', 'died: the pane closed while it was working (the roost server stopped)'],
-  ])('from %s with reason %s, live and at startup', (from, reason, cardReason) => {
-    const line = lines.find((e) => e?.from === from && e.reason === reason);
+    ['working', 'roost close', null, null, null],
+    ['working', 'roost close --force', null, null, null],
+    ['working', 'kill-pane', null, null, null],
+    ['working', 'kill-window', null, null, null],
+    ['working', 'kill-session', null, null, null],
+    ['working', 'exited', null, null, null],
+    ['blocked', 'exited', null, null, 'died: the pane closed while it was blocked (the pane program exited)'],
+    ['error', 'exited', null, null, 'died: the pane closed while it was in error (the pane program exited)'],
+    ['working', 'unknown', null, null, 'died: the pane closed while it was working (roost could not determine the close reason)'],
+    ['working', 'server-gone', null, null, 'died: the pane closed while it was working (the roost server stopped)'],
+    ['working', 'exited', 1, null, 'died: the pane closed while it was working (exited with status 1)'],
+    ['blocked', 'exited', 1, null, 'died: the pane closed while it was blocked (exited with status 1)'],
+    ['working', 'exited', null, 'KILL', 'died: the pane closed while it was working (stopped by signal KILL)'],
+    ['working', 'exited', 0, null, null],
+    ['blocked', 'exited', 0, null, null],
+    ['error', 'exited', 0, null, null],
+  ])('from %s with reason %s, status %s and signal %s', (from, reason, exitStatus, exitSignal, cardReason) => {
+    const line = lines.find((e) => e.from === from && e.reason === reason && e.exitStatus === exitStatus && e.exitSignal === exitSignal);
     if (!line) throw new Error(`missing close fixture for ${from}: ${reason}`);
     expect(line.event).toBe('closed');
     const now = line.ts * 1000 + 1;
