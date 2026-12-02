@@ -12,8 +12,12 @@
 export const COLUMNS = ['attention', 'pinned', 'idle', 'waiting', 'working', 'done'] as const;
 export type Column = (typeof COLUMNS)[number];
 
-/** DONE's three groups, in the order the column lists them. */
-export const GROUPS = ['landing', 'review', 'done'] as const;
+/**
+ * DONE's four groups, in the order the column lists them. `ended` is last: a
+ * pane that closed while it worked (spec section 7, row 1) is history, not
+ * work to review (owner, 2026-12-02, #64).
+ */
+export const GROUPS = ['landing', 'review', 'done', 'ended'] as const;
 export type Group = (typeof GROUPS)[number];
 
 export type Chip =

@@ -1,6 +1,6 @@
 /**
  * One column of the board: its name, how many cards it holds, and the cards
- * in roost's layout order (card spec, section 7). DONE draws its three
+ * in roost's layout order (card spec, section 7). DONE draws its four
  * groups, each under its own heading, and leaves out an empty group. An
  * empty column says what that means rather than nothing.
  */
@@ -77,8 +77,9 @@ export class BwColumn extends LitElement {
     this.filled = this.cards.length > 0;
   }
 
-  private list(cards: Card[]) {
-    return html`<div class="cards">
+  /** `group`: the DONE group's heading, which names the list for a screen reader and a test. */
+  private list(cards: Card[], group?: string) {
+    return html`<div class="cards" role=${group ? 'group' : nothing} aria-label=${group ?? nothing}>
       ${repeat(
         cards,
         (c) => c.key,
@@ -95,7 +96,7 @@ export class BwColumn extends LitElement {
         : this.column === 'done'
           ? doneGroups(this.cards).map(
               (g) => html`<h3>${GROUP_LABEL[g.group]}</h3>
-                ${this.list(g.cards)}`,
+                ${this.list(g.cards, GROUP_LABEL[g.group])}`,
             )
           : this.list(this.cards);
     return html`

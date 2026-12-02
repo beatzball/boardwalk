@@ -48,14 +48,15 @@ describe('the fixture transcripts say what the rows need', () => {
 });
 
 describe('the truth table (card spec, section 7), read from the top', () => {
-  it('row 1: a pane that closed while it was working is a died card in ATTENTION', () => {
+  it('row 1: a pane that closed while it was working is a died card, last in DONE, still failed', () => {
     const model = new FleetModel(HOME);
     model.applySnapshot(snapshot([recordedPane('%1')]));
     model.applyEvent(event({ pane: '%1', event: 'closed', from: 'working', to: null, ts: RECENT }), NOW);
     const [card] = model.cards(NOW);
     expect(card).toMatchObject({
       key: 'p-0t0-ga4-c',
-      column: 'attention',
+      column: 'done',
+      group: 'ended',
       chip: 'failed',
       reason: 'died: the pane closed while it was working',
     });

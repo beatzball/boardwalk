@@ -112,7 +112,7 @@ describe('the model against a real roost', () => {
       what: 'a died card for leaving-agent',
       limitMs: 15_000,
     });
-    expect(died).toMatchObject({ column: 'attention', reason: 'died: the pane closed while it was working' });
+    expect(died).toMatchObject({ column: 'done', group: 'ended', reason: 'died: the pane closed while it was working' });
   });
 });
 
