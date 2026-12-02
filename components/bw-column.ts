@@ -127,6 +127,8 @@ export class BwColumn extends LitElement {
   @property({ type: Number }) hiddenCount = 0;
   /** Group the cards under a heading per session (issue #81). */
   @property({ type: Boolean }) grouped = false;
+  /** The board's filter as a query, for each card's link (issue #81). */
+  @property({ attribute: false }) linkSearch = '';
 
   protected willUpdate(): void {
     this.filled = this.cards.length > 0;
@@ -138,7 +140,7 @@ export class BwColumn extends LitElement {
       ${repeat(
         cards,
         (c) => c.key,
-        (c) => cardView(c, this.now),
+        (c) => cardView(c, this.now, this.linkSearch),
       )}
     </div>`;
   }

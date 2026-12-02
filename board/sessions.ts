@@ -81,13 +81,17 @@ export function sessionsOf(cards: Iterable<Card>, also: Iterable<string> = []): 
 }
 
 export interface SessionFilter {
-  /** The sessions shown, as keys. Empty: every session. */
-  only: string[];
+  /**
+   * The sessions shown, as keys; null shows every session. An empty list
+   * is not every session: it shows none (PR #90 review), and the board
+   * says so.
+   */
+  only: string[] | null;
   /** Group each column's cards under a heading per session. */
   grouped: boolean;
 }
 
-export const NO_FILTER: SessionFilter = { only: [], grouped: false };
+export const NO_FILTER: SessionFilter = { only: null, grouped: false };
 
 /** Is this card shown under the filter? */
 export function shows(filter: SessionFilter, card: Card): boolean {
@@ -97,20 +101,21 @@ export function shows(filter: SessionFilter, card: Card): boolean {
 /**
  * The filter after a click on a session's chip, which shows or hides that
  * one session (issue #81). `onBoard` is every session the board has now.
- * When the sessions shown come to be all of them, or none, the filter goes
- * back to showing every session: nothing is hidden, and the address is the
- * plain board again. (A board with nothing shown helps nobody.)
+ * When the sessions shown come to be all of them, the filter goes back to
+ * showing every session, and the address is the plain board again. Hiding
+ * the last one shown hides it: the board then shows no session, and says
+ * so (PR #90 review).
  */
 export function toggled(filter: SessionFilter, key: string, onBoard: string[]): SessionFilter {
-  const shown = filter.only.length ? filter.only : onBoard;
+  const shown = filter.only ?? onBoard;
   const only = shown.includes(key) ? shown.filter((k) => k !== key) : [...shown, key];
-  const all = onBoard.every((k) => only.includes(k));
-  return { ...filter, only: all || only.length === 0 ? [] : only };
+  const all = onBoard.length > 0 && onBoard.every((k) => only.includes(k));
+  return { ...filter, only: all ? null : only };
 }
 
 /** Is this session shown under the filter? */
 export function sessionShown(filter: SessionFilter, key: string): boolean {
-  return filter.only.length === 0 || filter.only.includes(key);
+  return filter.only === null || filter.only.includes(key);
 }
 
 /** `:` stays as it is in the URL, so `?session=web,:outside` reads plainly. */
@@ -136,20 +141,28 @@ function decodeKey(raw: string): string | null {
 }
 
 /**
- * The filter a URL's query names, or null when it names none. The names are
- * split on `,` before they are decoded, so a session whose name holds a
+ * The filter a URL's query names, or null when it names none. No `session`
+ * shows every session, and `session=` with no name shows none. The names
+ * are split on `,` before they are decoded, so a session whose name holds a
  * comma (written `%2C`) survives the trip.
  */
 export function filterFromSearch(search: string): SessionFilter | null {
   const session = rawParam(search, 'session');
   const group = rawParam(search, 'group');
   if (session === null && group === null) return null;
-  const only = (session ?? '')
-    .split(',')
-    .filter((raw) => raw !== '')
-    .map(decodeKey)
-    .filter((key): key is string => key !== null && key !== '');
-  return { only: [...new Set(only)], grouped: group === 'session' };
+  const only =
+    session === null
+      ? null
+      : [
+          ...new Set(
+            session
+              .split(',')
+              .filter((raw) => raw !== '')
+              .map(decodeKey)
+              .filter((key): key is string => key !== null && key !== ''),
+          ),
+        ];
+  return { only, grouped: group === 'session' };
 }
 
 /**
@@ -161,9 +174,19 @@ export function searchWithFilter(search: string, filter: SessionFilter): string 
     .replace(/^\?/, '')
     .split('&')
     .filter((pair) => pair !== '' && !/^(session|group)(=|$)/.test(pair));
-  if (filter.only.length) kept.push(`session=${filter.only.map(encodeKey).join(',')}`);
+  if (filter.only !== null) kept.push(`session=${filter.only.map(encodeKey).join(',')}`);
   if (filter.grouped) kept.push('group=session');
   return kept.length ? `?${kept.join('&')}` : '';
+}
+
+/**
+ * Only the filter's part of a query, written again from the filter: what a
+ * link from the board to a card, and back, carries (PR #90 review). Every
+ * name is percent-encoded, so no `<` from a URL reaches a page's JSON
+ * (board/page-board.ts says why that matters).
+ */
+export function filterQuery(search: string): string {
+  return searchWithFilter('', filterFromSearch(search) ?? NO_FILTER);
 }
 
 /** Where the filter is kept in the browser. */
@@ -174,8 +197,10 @@ export function filterFromStorage(text: string | null): SessionFilter | null {
   if (!text) return null;
   try {
     const value = JSON.parse(text) as Partial<SessionFilter>;
+    const grouped = value.grouped === true;
+    if (value.only === null) return { only: null, grouped };
     if (!Array.isArray(value.only) || !value.only.every((k) => typeof k === 'string' && k !== '')) return null;
-    return { only: [...new Set(value.only)], grouped: value.grouped === true };
+    return { only: [...new Set(value.only)], grouped };
   } catch {
     return null;
   }

@@ -11,6 +11,7 @@ import {
   NO_FILTER,
   filterFromSearch,
   filterFromStorage,
+  filterQuery,
   filterToStorage,
   needsYou,
   searchWithFilter,
@@ -31,13 +32,10 @@ import '../components/bw-board.js';
  */
 export const pageData = definePageData(async (event) => {
   const at = event.path.indexOf('?');
-  const filter = (at === -1 ? null : filterFromSearch(event.path.slice(at))) ?? NO_FILTER;
   return {
     ...(await loadPageBoard(event)),
-    // Written again from the filter, not copied from the request: every
-    // name is percent-encoded, so no '<' from a URL reaches the page's
-    // JSON (board/page-board.ts says why that matters).
-    search: searchWithFilter('', filter),
+    // Written again from the filter, not copied from the request.
+    search: at === -1 ? '' : filterQuery(event.path.slice(at)),
     seoTitle: 'boardwalk',
     seoHead: PAGE_HEAD,
   };

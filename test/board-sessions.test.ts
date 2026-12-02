@@ -11,6 +11,7 @@ import {
   bySession,
   filterFromSearch,
   filterFromStorage,
+  filterQuery,
   filterToStorage,
   searchWithFilter,
   sessionLabel,
@@ -86,21 +87,27 @@ describe('the filter', () => {
     const onlyWeb = { only: ['web'], grouped: false };
     expect(shows(onlyWeb, web)).toBe(true);
     expect(shows(onlyWeb, api)).toBe(false);
+    // An empty list is not every session: it shows none (PR #90 review).
+    const none = { only: [], grouped: false };
+    expect(shows(none, web) || shows(none, api)).toBe(false);
     expect(shows({ only: [OUTSIDE_SESSION], grouped: false }, outside())).toBe(true);
   });
 
-  it('a click shows or hides one session; all shown, or none, is no filter', () => {
+  it('a click shows or hides one session; all shown is no filter, none shown is none', () => {
     const board = ['api', 'web', 'cli'];
     const noApi = toggled(NO_FILTER, 'api', board);
     expect(noApi.only).toEqual(['web', 'cli']);
     const webOnly = toggled(noApi, 'cli', board);
     expect(webOnly.only).toEqual(['web']);
     // Showing the others again is the plain board.
-    expect(toggled(toggled(webOnly, 'api', board), 'cli', board).only).toEqual([]);
-    // Hiding the last one shown is the plain board too, not an empty one.
-    expect(toggled(webOnly, 'web', board).only).toEqual([]);
+    expect(toggled(toggled(webOnly, 'api', board), 'cli', board).only).toBeNull();
+    // Hiding the last one shown hides it: no session is shown (PR #90 review).
+    const none = toggled(webOnly, 'web', board);
+    expect(none.only).toEqual([]);
+    // And a click from there shows that one session.
+    expect(toggled(none, 'api', board).only).toEqual(['api']);
     // Grouping is kept through a click.
-    expect(toggled({ only: [], grouped: true }, 'api', board)).toEqual({ only: ['web', 'cli'], grouped: true });
+    expect(toggled({ only: null, grouped: true }, 'api', board)).toEqual({ only: ['web', 'cli'], grouped: true });
   });
 
   it('is written into the URL and read back, other parameters kept', () => {
@@ -111,6 +118,15 @@ describe('the filter', () => {
     // The plain board's address stays plain.
     expect(searchWithFilter('?session=web&group=session', NO_FILTER)).toBe('');
     expect(searchWithFilter('', { only: ['web'], grouped: false })).toBe('?session=web');
+    // None shown is written too, as a session parameter with no name.
+    expect(searchWithFilter('', { only: [], grouped: false })).toBe('?session=');
+  });
+
+  it("gives a link the filter's part of a query, and nothing else", () => {
+    expect(filterQuery('?x=1&session=web&group=session')).toBe('?session=web&group=session');
+    expect(filterQuery('?session=')).toBe('?session=');
+    expect(filterQuery('?x=1')).toBe('');
+    expect(filterQuery('')).toBe('');
   });
 
   it('writes a name from the URL back percent-encoded, so no < reaches the page data', () => {
@@ -122,9 +138,9 @@ describe('the filter', () => {
   it('reads no filter from a URL that names none, and skips a name that does not decode', () => {
     expect(filterFromSearch('')).toBeNull();
     expect(filterFromSearch('?x=1')).toBeNull();
-    expect(filterFromSearch('?session=')).toEqual(NO_FILTER);
+    expect(filterFromSearch('?session=')).toEqual({ only: [], grouped: false });
     expect(filterFromSearch('?session=web,%E0%A4%A,,web')).toEqual({ only: ['web'], grouped: false });
-    expect(filterFromSearch('?group=session')).toEqual({ only: [], grouped: true });
+    expect(filterFromSearch('?group=session')).toEqual({ only: null, grouped: true });
   });
 
   it('round-trips through local storage, and anything else there reads as no filter', () => {
@@ -134,5 +150,7 @@ describe('the filter', () => {
     expect(filterFromStorage('not json')).toBeNull();
     expect(filterFromStorage('{"only":[3]}')).toBeNull();
     expect(filterFromStorage('{"only":["web"]}')).toEqual({ only: ['web'], grouped: false });
+    expect(filterFromStorage(filterToStorage(NO_FILTER))).toEqual(NO_FILTER);
+    expect(filterFromStorage(filterToStorage({ only: [], grouped: false }))).toEqual({ only: [], grouped: false });
   });
 });

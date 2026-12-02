@@ -21,7 +21,16 @@ import { customElement, property } from 'lit/decorators.js';
 import type { BoardView } from '../board/feed-client.js';
 import { arrange, drawnColumns } from '../board/columns.js';
 import { clockText, showingText, summaryText } from '../board/display.js';
-import { NO_FILTER, needsYou, sessionShown, sessionsOf, shows, toggled, type SessionFilter } from '../board/sessions.js';
+import {
+  NO_FILTER,
+  needsYou,
+  searchWithFilter,
+  sessionShown,
+  sessionsOf,
+  shows,
+  toggled,
+  type SessionFilter,
+} from '../board/sessions.js';
 import './bw-column.js';
 import { noticeStyles, visuallyHidden } from './tokens.js';
 
@@ -228,8 +237,8 @@ export class BwBoard extends LitElement {
   }
 
   private chips(view: BoardView, filter: SessionFilter) {
-    const filtered = filter.only.length > 0;
-    const sessions = sessionsOf(view.cards, filter.only);
+    const filtered = filter.only !== null;
+    const sessions = sessionsOf(view.cards, filter.only ?? []);
     if (sessions.length < 2 && !filtered && !filter.grouped) return nothing;
     const onBoard = sessions.filter((s) => s.cards > 0);
     const onBoardKeys = onBoard.map((s) => s.key);
@@ -239,7 +248,7 @@ export class BwBoard extends LitElement {
         <button
           type="button"
           aria-pressed=${filtered ? 'false' : 'true'}
-          @click=${() => this.change({ ...filter, only: [] })}
+          @click=${() => this.change({ ...filter, only: null })}
         >
           All <span class="n">${view.cards.length}</span>
         </button>
@@ -274,7 +283,7 @@ export class BwBoard extends LitElement {
     const view = this.view;
     if (!view) return nothing;
     const filter = this.filter;
-    const filtered = filter.only.length > 0;
+    const filtered = filter.only !== null;
     const shown = filtered ? view.cards.filter((c) => shows(filter, c)) : view.cards;
     const columns = arrange(shown);
     const hidden = filtered ? arrange(view.cards.filter((c) => !shows(filter, c))) : null;
@@ -282,6 +291,9 @@ export class BwBoard extends LitElement {
     // hides that one needs you; it only says how many of those are hidden.
     const needYou = view.cards.filter(needsYou).length;
     const hiddenNeedYou = filtered ? view.cards.filter((c) => needsYou(c) && !shows(filter, c)).length : 0;
+    // A card's link carries the filter, so the card's "Back to the board"
+    // comes back to this view, not to what the browser kept (PR #90 review).
+    const linkSearch = searchWithFilter('', filter);
     return html`
       <header class="top">
         <h1>boardwalk</h1>
@@ -310,6 +322,7 @@ export class BwBoard extends LitElement {
               .now=${view.now}
               .hiddenCount=${hidden?.get(c)?.length ?? 0}
               .grouped=${filter.grouped}
+              .linkSearch=${linkSearch}
             ></bw-column>`,
         )}
       </div>

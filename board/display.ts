@@ -51,6 +51,10 @@ export function summaryText(total: number, needYou: number, hiddenNeedYou = 0): 
 
 /** What the session filter shows, in words (issue #81). */
 export function showingText(sessions: number, ofSessions: number, agents: number, ofAgents: number): string {
+  // Every chip off (PR #90 review): say so plainly, not "Showing 0 of 2".
+  if (sessions === 0 && agents === 0) {
+    return `Showing no sessions. ${ofAgents === 1 ? 'The 1 agent is' : `All ${ofAgents} agents are`} hidden.`;
+  }
   return `Showing ${sessions} of ${ofSessions} ${ofSessions === 1 ? 'session' : 'sessions'}, ${agents} of ${ofAgents} ${ofAgents === 1 ? 'agent' : 'agents'}`;
 }
 

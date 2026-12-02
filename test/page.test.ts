@@ -235,6 +235,24 @@ describe('the board by tmux session, rendered on the server (issue #81)', () => 
     expect(out).not.toContain('Nobody needs you.');
   });
 
+  it('shows no session when every chip is off, and still counts who needs you (PR #90 review)', async () => {
+    const out = await renderPage(board({ cards: twoSessions() }), '?session=');
+    expect(out).not.toContain('>web-agent<');
+    expect(out).not.toContain('>api-agent<');
+    expect(out).toContain('Showing no sessions. All 2 agents are hidden.');
+    expect(out).toContain('2 agents, 1 needs you, in a hidden session<');
+    expect(out).toContain('1 more in a hidden session');
+    // Every session's chip is off, and so is "All".
+    expect(out).not.toMatch(/aria-pressed="true"/);
+  });
+
+  it("carries the filter in each card's link, for the card's way back (PR #90 review)", async () => {
+    const out = await renderPage(board({ cards: twoSessions() }), '?session=web&group=session');
+    expect(out).toMatch(/href="\/card\/[^"?]+\?session=web&amp;group=session"/);
+    const plain = await renderPage(board({ cards: twoSessions() }));
+    expect(plain).not.toMatch(/href="\/card\/[^"]*\?/);
+  });
+
   it('puts each card under its session heading when grouped', async () => {
     const cards = [...twoSessions(), inSession('api', 'api-idle')];
     // Without lit's markers, which sit round every value it renders.

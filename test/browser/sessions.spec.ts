@@ -7,7 +7,11 @@
  * - a planted control: a filter that hides nothing must fail that check;
  * - the URL and local storage each bring the filter back after a reload;
  * - grouped by session, each card is under its own session's heading;
- * - an agent that needs you, in a hidden session, is still counted.
+ * - an agent that needs you, in a hidden session, is still counted;
+ * - hiding the last session shown hides it, and the board says no session
+ *   is shown (PR #90 review);
+ * - a bookmarked filter survives opening a card and coming back (PR #90
+ *   review).
  *
  * This file starts its own roost server and board, so its sessions never
  * show on another file's board. The board gets a stand-in `claude` that
@@ -31,6 +35,9 @@ const chip = (page: Page, session: string) =>
   page
     .getByRole('group', { name: 'Sessions', exact: true })
     .getByRole('button', { name: new RegExp(`^${session} \\d`) });
+
+const allChip = (page: Page) =>
+  page.getByRole('group', { name: 'Sessions', exact: true }).getByRole('button', { name: /^All \d/ });
 
 const groupChip = (page: Page) => page.getByRole('button', { name: 'Group by session', exact: true });
 
@@ -197,6 +204,55 @@ test('grouped by session, each card is under its own session heading', async ({ 
   // Grouping is kept across a reload, from the URL.
   await page.reload();
   await expectShown(under('Working', 'alpha', 'alpha-agent'));
+  await page.context().close();
+});
+
+test('hiding the last session shown hides it, and the board says so', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await openBoard(page);
+  await chip(page, 'beta').click();
+  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
+  await chip(page, 'alpha').click();
+  await expect(chip(page, 'alpha')).toHaveAttribute('aria-pressed', 'false');
+  await expect(allChip(page)).toHaveAttribute('aria-pressed', 'false');
+  await expectNotShown(cardIn(page, 'Working', 'alpha-agent'));
+  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
+  await expectNotShown(cardIn(page, 'Done', 'beta-done'));
+  await expect(page.locator('bw-board p.showing')).toHaveText('Showing no sessions. All 3 agents are hidden.');
+  // Still counted: the agent that needs you.
+  await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you, in a hidden session');
+  await expectShown(column(page, 'Attention').getByText('1 more in a hidden session', { exact: true }));
+  await expect(page).toHaveURL(`${board.url}/?session=`);
+
+  await page.reload();
+  await expectNotShown(cardIn(page, 'Working', 'alpha-agent'));
+
+  await allChip(page).click();
+  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
+  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
+  await expect(page).toHaveURL(`${board.url}/`);
+  await page.context().close();
+});
+
+test('a bookmarked filter survives opening a card and coming back', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await openBoard(page);
+  // What this browser kept is another filter, beta only: a way back that
+  // dropped the bookmark's filter would land on it and hide alpha.
+  await page.evaluate(() => localStorage.setItem('boardwalk.sessionFilter', '{"only":["beta"],"grouped":false}'));
+
+  await openBoard(page, '?session=alpha');
+  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
+  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
+
+  await cardIn(page, 'Working', 'alpha-agent').getByRole('link', { name: 'alpha-agent', exact: true }).click();
+  await expect(page).toHaveURL(/\/card\/[^?]+\?session=alpha$/);
+  await expectShown(page.getByRole('heading', { level: 1, name: 'alpha-agent', exact: true }));
+
+  await page.getByRole('link', { name: 'Back to the board', exact: true }).click();
+  await expect(page).toHaveURL(`${board.url}/?session=alpha`);
+  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
+  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
   await page.context().close();
 });
 

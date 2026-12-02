@@ -108,4 +108,6 @@ the conventions the code will follow.
   that needs you is still counted in the summary, its column and the tab
   title while its session is hidden. The filter is kept in the address
   (`?session=web,api&group=session`) and in the browser, never on the
-  server; the live feed still carries every card.
+  server; the live feed still carries every card. Opening a card and going
+  back to the board keeps the filter, and with every session hidden the
+  board says that no session is shown.
