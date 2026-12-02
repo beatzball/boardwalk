@@ -110,10 +110,24 @@ describe('the home page, rendered on the server', () => {
     expect(summary).toBe('4 agents, 1 needs you');
   });
 
-  it('marks the card and column for the stylesheet: its chip, and ATTENTION when filled', async () => {
+  it('marks the card and column for the stylesheet: its chip, lit in ATTENTION, and ATTENTION when filled', async () => {
     const out = await renderPage(board({ cards: threeCards() }));
-    expect(out).toMatch(/<bw-card[^>]* chip="needs-you"/);
+    expect(out).toMatch(/<article[^>]* data-chip="needs-you"[^>]* data-lit/);
+    // Only a card in ATTENTION is lit.
+    expect(out).toMatch(/<article[^>]* data-chip="done"(?![^>]* data-lit)[^>]*>/);
     expect(out).toMatch(/<bw-column[^>]* column="attention"[^>]* filled/);
+  });
+
+  it('sends the card stylesheet once per column, not once per card (#55)', async () => {
+    const cards = Array.from({ length: 60 }, (_, n) =>
+      card({ column: (['attention', 'idle', 'waiting', 'working', 'done'] as const)[n % 5], chip: 'idle' }),
+    );
+    const out = await renderPage(board({ cards }));
+    expect(out.match(/<article class="card/g)?.length, 'every card is drawn').toBe(60);
+    // A rule only the card stylesheet has, counted in the HTML.
+    const copies = out.match(/\.card h3 a\s*\{/g)?.length ?? 0;
+    expect(copies, 'one copy in each column that is drawn').toBeGreaterThan(0);
+    expect(copies).toBeLessThanOrEqual(6);
   });
 
   it('shows the reason a card needs you', async () => {
@@ -158,7 +172,7 @@ describe('the home page, rendered on the server', () => {
   it('greys a session outside roost and says why it cannot be reached', async () => {
     const out = await renderPage(board({ cards: [card({ origin: 'outside', pane: null, chip: 'outside' })] }));
     expect(out).toContain(OUTSIDE_LINE);
-    expect(out).toContain('<article class="outside"');
+    expect(out).toContain('<article class="card outside"');
   });
 
   it('shows each warning at the top, in words, and still draws the board', async () => {

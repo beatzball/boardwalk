@@ -105,8 +105,10 @@ test('a state change shows up without a reload, within a second', async ({ brows
       (name) => {
         for (const home of document.querySelectorAll('page-home')) {
           const col = home.shadowRoot?.querySelector('bw-board')?.shadowRoot?.querySelector('bw-column[column="working"]');
-          for (const card of col?.shadowRoot?.querySelectorAll('bw-card') ?? []) {
-            if ((card as HTMLElement & { card?: { name?: string } }).card?.name === name) return Date.now();
+          // Cards are drawn in the column's own shadow root (#55); the
+          // name is the link in each card's heading.
+          for (const link of col?.shadowRoot?.querySelectorAll('article.card h3 a') ?? []) {
+            if (link.textContent?.trim() === name) return Date.now();
           }
         }
         return false;
@@ -185,7 +187,8 @@ test('an agent whose reply is a peck shows in WAITING, with its first question (
   const page = await openOn(browser, board);
   await page.goto(board.url);
   await expectShown(cardIn(page, 'Waiting', 'peck-agent'));
-  await expectShown(cardIn(page, 'Waiting', 'peck-agent').getByText('**Q1 · How many retries**', { exact: true }));
+  // The question without its Markdown marks (#77).
+  await expectShown(cardIn(page, 'Waiting', 'peck-agent').getByText('Q1 · How many retries', { exact: true }));
   await expect(cardIn(page, 'Done', 'peck-agent')).toHaveCount(0);
 
   // Planted control, must fail the check: the reworded peck is on screen,

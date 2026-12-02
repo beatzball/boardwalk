@@ -13,6 +13,7 @@ import type { BoardView } from '../board/feed-client.js';
 import { arrange, drawnColumns } from '../board/columns.js';
 import { clockText } from '../board/display.js';
 import './bw-column.js';
+import { noticeStyles } from './tokens.js';
 
 function liveText(view: BoardView): string {
   switch (view.state) {
@@ -31,123 +32,75 @@ function liveText(view: BoardView): string {
 
 @customElement('bw-board')
 export class BwBoard extends LitElement {
-  static styles = css`
-    :host {
-      display: block;
-      padding: 0.9rem 1rem 2rem;
-    }
-    .top {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 0.25rem 1.25rem;
-      margin-bottom: 0.9rem;
-    }
-    h1 {
-      margin: 0;
-      font-size: 1.125rem;
-      font-weight: 750;
-      letter-spacing: -0.01em;
-    }
-    .summary {
-      margin: 0;
-      color: var(--bw-muted);
-      font-size: 0.875rem;
-    }
-    .live {
-      margin: 0 0 0 auto;
-      color: var(--bw-muted);
-      font-size: 0.8125rem;
-      font-variant-numeric: tabular-nums;
-    }
-    .live::before {
-      content: '';
-      display: inline-block;
-      width: 0.5rem;
-      height: 0.5rem;
-      margin-right: 0.4rem;
-      border-radius: 50%;
-      border: 1.5px solid var(--bw-muted);
-      box-sizing: border-box;
-      vertical-align: 0.05em;
-    }
-    .live[data-state='live']::before {
-      border-color: var(--bw-done);
-      background: var(--bw-done);
-    }
-    .live[data-state='dropped'] {
-      color: var(--bw-drop-ink);
-    }
-
-    .dropped,
-    .warnings li {
-      margin: 0 0 0.6rem;
-      padding: 0.55rem 0.8rem;
-      border-radius: 6px;
-      font-size: 0.875rem;
-      line-height: 1.45;
-    }
-    .dropped {
-      background: var(--bw-drop-bg);
-      color: var(--bw-drop-ink);
-      font-weight: 550;
-    }
-    .dropped span {
-      font-weight: 400;
-    }
-    .warnings {
-      margin: 0;
-      padding: 0;
-      list-style: none;
-    }
-    .warnings li {
-      background: var(--bw-warn-bg);
-      border-left: 4px solid var(--bw-needs-you);
-    }
-    .warnings li[data-code='roost-down'] {
-      border-left-color: var(--bw-failed);
-      font-weight: 550;
-    }
-
-    .columns {
-      display: flex;
-      gap: 0.75rem;
-      align-items: stretch;
-      transition: opacity 0.2s, filter 0.2s;
-    }
-    .columns > bw-column {
-      flex: 1 1 0;
-      min-width: 13.5rem;
-    }
-    /* An old board is never shown as current: greyed at once after a drop,
-       and after a short wait while a returning tab catches up, so a quick
-       reconnect does not flash. */
-    .columns[data-state='dropped'] {
-      opacity: 0.5;
-      filter: grayscale(1);
-    }
-    .columns[data-state='resuming'] {
-      opacity: 0.5;
-      filter: grayscale(1);
-      transition-delay: 1.5s;
-    }
-    @media (max-width: 47.99rem) {
+  static styles = [
+    noticeStyles,
+    css`
       :host {
-        padding: 0.75rem 0.6rem 1.5rem;
+        display: block;
+        padding: var(--bw-space-5) var(--bw-space-6) 2.5rem;
       }
+      /* The board's name, the summary and the live pill on one line. A row
+         that needs the whole width (the session chips, #81) sets
+         flex-basis: 100% and wraps under it. */
+      .top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: var(--bw-space-1) var(--bw-space-5);
+        margin-bottom: var(--bw-space-5);
+      }
+      h1 {
+        margin: 0;
+        font-size: var(--bw-text-2xl);
+        font-weight: var(--bw-heavy);
+        letter-spacing: -0.03em;
+        line-height: 1.2;
+      }
+      .summary {
+        margin: 0;
+        font-size: var(--bw-text-l);
+        font-weight: var(--bw-semibold);
+      }
+      .live {
+        align-self: center;
+      }
+
       .columns {
-        flex-direction: column;
+        display: flex;
+        gap: var(--bw-space-5);
+        align-items: stretch;
+        transition: opacity var(--bw-quick), filter var(--bw-quick);
       }
       .columns > bw-column {
-        min-width: 0;
+        flex: 1 1 0;
+        min-width: 14rem;
       }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .columns {
-        transition: none;
+      /* An old board is never shown as current: greyed at once after a drop,
+         and after a short wait while a returning tab catches up, so a quick
+         reconnect does not flash. */
+      .columns[data-state='dropped'] {
+        opacity: 0.5;
+        filter: grayscale(1);
       }
-    }
-  `;
+      .columns[data-state='resuming'] {
+        opacity: 0.5;
+        filter: grayscale(1);
+        transition-delay: 1.5s;
+      }
+      @media (max-width: 47.99rem) {
+        :host {
+          padding: var(--bw-space-4) var(--bw-space-3) var(--bw-space-6);
+        }
+        .columns {
+          flex-direction: column;
+          gap: 1.75rem;
+        }
+        .columns > bw-column {
+          min-width: 0;
+        }
+      }
+    `,
+  ];
 
   @property({ attribute: false }) view: BoardView | null = null;
 

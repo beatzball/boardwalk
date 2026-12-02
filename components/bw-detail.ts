@@ -11,8 +11,9 @@
  * says or where it runs carries the `sensitive` class (card spec, "Words
  * used here").
  *
- * The styles are plain and all in this file, so a restyle has one place to
- * change. Colours come from components/tokens.ts.
+ * The page's own styles are all in this file. Colour, type, space, shape
+ * and motion come from components/tokens.ts, as do the live pill, the
+ * notices and the state colours of the head, which the board shares.
  */
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
@@ -30,7 +31,7 @@ import {
   reasonText,
 } from '../board/display.js';
 import type { LiveState } from '../board/feed-client.js';
-import { visuallyHidden } from './tokens.js';
+import { noticeStyles, stateStyles, visuallyHidden } from './tokens.js';
 
 /** The live line, as the board says it (components/bw-board.ts). */
 function liveText(state: LiveState, asOf: number): string {
@@ -87,102 +88,104 @@ export const detailStyles = css`
     display: block;
     max-width: 52rem;
     margin: 0 auto;
-    padding: 0.9rem 1rem 3rem;
-    font-size: 0.9375rem;
-    line-height: 1.5;
+    padding: var(--bw-space-5) var(--bw-space-6) 3rem;
+    font-size: var(--bw-text-m);
   }
   p { margin: 0; }
-  a { color: var(--bw-focus); }
+  a {
+    color: var(--bw-focus);
+    font-weight: var(--bw-semibold);
+  }
 
   .top {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.25rem 1.25rem;
-    margin-bottom: 0.9rem;
-    font-size: 0.875rem;
-  }
-  .live {
-    margin-left: auto;
-    color: var(--bw-muted);
-    font-variant-numeric: tabular-nums;
+    align-items: center;
+    gap: var(--bw-space-1) var(--bw-space-5);
+    margin-bottom: var(--bw-space-5);
   }
 
-  .dropped,
-  .warnings li {
-    margin: 0 0 0.6rem;
-    padding: 0.55rem 0.8rem;
-    border-radius: 6px;
-    font-size: 0.875rem;
-  }
-  .dropped {
-    background: var(--bw-drop-bg);
-    color: var(--bw-drop-ink);
-  }
-  .warnings {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .warnings li {
-    background: var(--bw-warn-bg);
-    border-left: 4px solid var(--bw-needs-you);
-  }
-
+  /* The card, as the board draws it but bigger: lit when it is in
+     ATTENTION (stateStyles in tokens.ts). */
   .head {
-    margin-bottom: 1.25rem;
-    padding: 0.75rem 0.9rem;
-    background: var(--bw-surface);
-    border: 1px solid var(--bw-line);
-    border-radius: 6px;
+    margin-bottom: var(--bw-space-6);
+    padding: var(--bw-space-4) var(--bw-space-5);
+    border: var(--bw-edge) solid var(--bw-line);
+    border-radius: var(--bw-radius-l);
+    background: var(--fill);
+    color: var(--ink);
+  }
+  .head[data-chip='waiting'] {
+    border-color: var(--bw-waiting);
+  }
+  .head[data-lit] {
+    border-color: var(--fill);
+    box-shadow: var(--bw-raise);
   }
   .title {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.25rem 0.6rem;
+    gap: var(--bw-space-1) var(--bw-space-3);
   }
   h1 {
     margin: 0;
-    font-size: 1.125rem;
-    line-height: 1.3;
+    font-size: var(--bw-text-2xl);
+    font-weight: var(--bw-heavy);
+    letter-spacing: -0.03em;
+    line-height: 1.2;
   }
-  .chip {
-    padding: 0.05rem 0.45rem;
-    border-radius: 999px;
-    background: var(--bw-quiet-bg);
-    color: var(--bw-quiet);
-    font-size: 0.75rem;
-    font-weight: 600;
+  .reason {
+    margin-top: var(--bw-space-2);
+    color: var(--reason);
+    font-weight: var(--bw-bold);
   }
-  .reason,
+  .head[data-chip='idle'] .reason,
+  .head[data-chip='unknown'] .reason,
+  .head[data-chip='interrupted'] .reason,
+  .head[data-chip='done'] .reason {
+    color: var(--muted);
+    font-weight: var(--bw-medium);
+  }
+  .where,
+  .who {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem var(--bw-space-3);
+  }
   .where,
   .dir,
   .status {
-    margin-top: 0.3rem;
-    color: var(--bw-muted);
-    font-size: 0.8125rem;
+    margin-top: var(--bw-space-1);
+    color: var(--muted);
+    font-size: var(--bw-text-s);
+    font-weight: var(--bw-medium);
+  }
+  .where {
+    margin-top: var(--bw-space-2);
   }
   .dir {
     font-family: var(--bw-mono);
-    font-size: 0.75rem;
-  }
-  .where span + span::before {
-    content: ' · ';
+    font-size: var(--bw-text-xs);
   }
 
   .earlier {
-    margin: 0 0 0.75rem;
+    margin: 0 0 var(--bw-space-3);
   }
   button {
-    font: inherit;
-    font-size: 0.8125rem;
-    padding: 0.3rem 0.7rem;
-    border: 1px solid var(--bw-line);
-    border-radius: 6px;
+    padding: 0.35rem 0.9rem;
+    border: var(--bw-edge) solid var(--bw-line);
+    border-radius: var(--bw-radius-pill);
     background: var(--bw-surface);
     color: var(--bw-ink);
+    font: inherit;
+    font-size: var(--bw-text-s);
+    font-weight: var(--bw-semibold);
     cursor: pointer;
+    transition: border-color var(--bw-quick);
+  }
+  button:hover:not(:disabled) {
+    border-color: var(--bw-ink);
   }
   button:disabled {
     cursor: default;
@@ -195,62 +198,68 @@ export const detailStyles = css`
     list-style: none;
   }
   .msg {
-    margin: 0 0 0.75rem;
-    padding: 0.6rem 0.8rem;
+    margin: 0 0 var(--bw-space-3);
+    padding: var(--bw-space-3) var(--bw-space-4);
+    border: var(--bw-edge) solid var(--bw-line);
+    border-radius: var(--bw-radius-l);
     background: var(--bw-surface);
-    border: 1px solid var(--bw-line);
-    border-radius: 6px;
     overflow-wrap: anywhere;
   }
+  /* What you asked: tinted, so the turns read apart at a glance. */
   .msg.user {
-    border-left: 4px solid var(--bw-working);
+    border-color: var(--bw-prompt-bg);
+    background: var(--bw-prompt-bg);
   }
   .msg.error {
-    border-left: 4px solid var(--bw-failed);
+    border-color: var(--bw-failed);
   }
   .who {
-    margin-bottom: 0.3rem;
+    margin-bottom: var(--bw-space-1);
     color: var(--bw-muted);
-    font-size: 0.75rem;
+    font-size: var(--bw-text-xs);
+    font-weight: var(--bw-semibold);
   }
-  .who span + span::before {
-    content: ' · ';
+  .msg.user .who {
+    color: var(--bw-working);
+  }
+  .msg.error .who {
+    color: var(--bw-failed);
   }
   .text {
     white-space: pre-wrap;
   }
   .cut {
-    margin-top: 0.4rem;
+    margin-top: var(--bw-space-2);
     color: var(--bw-muted);
-    font-size: 0.75rem;
+    font-size: var(--bw-text-xs);
     font-style: italic;
   }
   .notes {
-    margin: 0 0 0.75rem;
-    padding: 0 0 0 1rem;
+    margin: 0 0 var(--bw-space-3);
+    padding: 0 0 0 var(--bw-space-4);
     color: var(--bw-muted);
-    font-size: 0.8125rem;
+    font-size: var(--bw-text-s);
   }
   .other {
-    margin: 0 0 0.75rem;
-    padding: 0.6rem 0.8rem;
-    border: 1px dashed var(--bw-line);
-    border-radius: 6px;
+    margin: 0 0 var(--bw-space-3);
+    padding: var(--bw-space-3) var(--bw-space-4);
+    border: var(--bw-edge) dashed var(--bw-line);
+    border-radius: var(--bw-radius-l);
   }
   .other p {
     color: var(--bw-muted);
-    font-size: 0.8125rem;
+    font-size: var(--bw-text-s);
   }
 
   pre {
-    margin: 0.5rem 0;
-    padding: 0.6rem 0.75rem;
+    margin: var(--bw-space-2) 0;
+    padding: var(--bw-space-3) var(--bw-space-4);
     overflow-x: auto;
-    background: var(--bw-column);
-    border-radius: 4px;
+    background: var(--bw-sunk);
+    border-radius: var(--bw-radius-m);
     font-family: var(--bw-mono);
     font-size: 0.8125rem;
-    line-height: 1.45;
+    line-height: var(--bw-leading);
     white-space: pre;
     overflow-wrap: normal;
   }
@@ -281,15 +290,17 @@ export const detailStyles = css`
   .md h5,
   .md h6 {
     margin: 0.9rem 0 0.4rem;
-    font-size: 1rem;
+    font-size: var(--bw-text-m);
+    font-weight: var(--bw-bold);
     line-height: 1.3;
   }
   .md h1,
-  .md h2 { font-size: 1.0625rem; }
+  .md h2 { font-size: var(--bw-text-l); }
+  .md strong { font-weight: var(--bw-bold); }
   .md code {
-    padding: 0.05rem 0.25rem;
-    background: var(--bw-column);
-    border-radius: 3px;
+    padding: 0.05rem 0.3rem;
+    background: var(--bw-sunk);
+    border-radius: var(--bw-radius-s);
     font-family: var(--bw-mono);
     font-size: 0.875em;
   }
@@ -299,8 +310,8 @@ export const detailStyles = css`
     font-size: inherit;
   }
   .md blockquote {
-    padding-left: 0.75rem;
-    border-left: 3px solid var(--bw-line);
+    padding-left: var(--bw-space-3);
+    border-left: var(--bw-bar) solid var(--bw-line);
     color: var(--bw-muted);
   }
   .md table {
@@ -316,7 +327,7 @@ export const detailStyles = css`
   }
   .md hr {
     border: 0;
-    border-top: 1px solid var(--bw-line);
+    border-top: var(--bw-edge) solid var(--bw-line);
   }
   .md .link-text {
     text-decoration: underline dotted;
@@ -345,14 +356,17 @@ export const detailStyles = css`
 
   @media (max-width: 47.99rem) {
     :host {
-      padding: 0.75rem 0.6rem 2rem;
+      padding: var(--bw-space-4) var(--bw-space-3) var(--bw-space-8);
+    }
+    .head {
+      padding: var(--bw-space-3) var(--bw-space-4);
     }
   }
 `;
 
 @customElement('bw-detail')
 export class BwDetail extends LitElement {
-  static styles = [visuallyHidden, detailStyles];
+  static styles = [visuallyHidden, stateStyles, noticeStyles, detailStyles];
 
   @property({ attribute: false }) detail: CardDetail | null = null;
   @property({ attribute: false }) state: LiveState = 'fresh';
@@ -405,7 +419,7 @@ export class BwDetail extends LitElement {
             ${warnings.map((w) => html`<li data-code=${w.code}>${w.text}</li>`)}
           </ul>`
         : nothing}
-      <section class="head" aria-label="Card">
+      <section class="head" aria-label="Card" data-chip=${card?.chip ?? 'unknown'} ?data-lit=${card?.column === 'attention'}>
         <div class="title">
           <h1 class="sensitive">${card ? nameText(card) : d.key}</h1>
           ${card ? html`<span class="chip">${CHIP_LABEL[card.chip] ?? card.chip}</span>` : nothing}

@@ -97,12 +97,40 @@ export function replyText(card: Card): string {
 }
 
 /**
+ * A line of Markdown as plain words: the marks around bold, italic and code
+ * (`**`, `__`, `*`, `_`, backticks) go, and the words stay (#77). A mark
+ * that opens nothing stays as written, so `a * b` and `snake_case` are left
+ * alone, and nothing inside a code span is read as a mark: `` `ls *.ts` ``
+ * keeps its `*`. Only for display; the stored line keeps its marks.
+ */
+export function plainMarks(line: string): string {
+  // Code spans first: the text between backticks is taken as it is.
+  return line
+    .split(/(`[^`]+`)/)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part.slice(1, -1)
+        : part
+            .replace(/\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*/g, '$1')
+            .replace(/(^|\W)__(?=[^\s_])(.+?)(?<=[^\s_])__(?=\W|$)/g, '$1$2')
+            .replace(/(?<!\*)\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\*)/g, '$1')
+            .replace(/(^|\W)_(?=[^\s_])(.+?)(?<=[^\s_])_(?=\W|$)/g, '$1$2'),
+    )
+    .join('');
+}
+
+/**
  * The reason line. A card that needs you or failed always says why, and
  * when no source could tell, it says that instead (spec section 5, "blocked
  * on" and "error reason").
+ *
+ * A WAITING card's reason is the question line from the end of its reply
+ * (truth table row 11), Markdown and all, so it is shown without the marks
+ * (#77). Every other reason is shown exactly as given: a dialog's command
+ * such as `rm *.log` must reach the person who answers it unchanged.
  */
 export function reasonText(card: Card): string | null {
-  if (card.reason) return card.reason;
+  if (card.reason) return card.chip === 'waiting' ? plainMarks(card.reason) : card.reason;
   if (card.chip === 'needs-you') return 'a dialog roost could not name';
   if (card.chip === 'failed') return 'failed, no reason recorded';
   return null;

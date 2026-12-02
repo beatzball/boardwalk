@@ -11,6 +11,7 @@ import {
   dirText,
   harnessText,
   nameText,
+  plainMarks,
   projectText,
   promptText,
   reasonText,
@@ -70,6 +71,33 @@ describe('what a card shows when a field is unknown', () => {
   it('a reason the truth table gives is shown as it is', () => {
     expect(reasonText(card({ chip: 'failed', reason: 'API error (overloaded)' }))).toBe('API error (overloaded)');
     expect(reasonText(card({ chip: 'working', reason: null }))).toBeNull();
+  });
+
+  it("a WAITING card's question is shown without its Markdown marks (#77)", () => {
+    // A peck's first question is always bold.
+    expect(reasonText(card({ chip: 'waiting', reason: '**Q1 · How many retries**' }))).toBe('Q1 · How many retries');
+    expect(reasonText(card({ chip: 'waiting', reason: '**Shall I merge it?**' }))).toBe('Shall I merge it?');
+    expect(reasonText(card({ chip: 'waiting', reason: 'Run `npm test` *again*, or _stop_?' }))).toBe(
+      'Run npm test again, or stop?',
+    );
+  });
+
+  it('every other reason keeps its marks: a dialog command reaches the person unchanged', () => {
+    expect(reasonText(card({ chip: 'needs-you', reason: 'Bash: rm *.log **/*.tmp' }))).toBe('Bash: rm *.log **/*.tmp');
+    expect(reasonText(card({ chip: 'failed', reason: 'API error (`overloaded`)' }))).toBe('API error (`overloaded`)');
+  });
+
+  it('plainMarks drops the marks of bold, italic and code, and leaves a mark that opens nothing', () => {
+    expect(plainMarks('**bold** and __bold__')).toBe('bold and bold');
+    expect(plainMarks('*it* and _it_')).toBe('it and it');
+    expect(plainMarks('`code`')).toBe('code');
+    // Inside a code span nothing is a mark.
+    expect(plainMarks('Should I run `ls **/*.ts` now?')).toBe('Should I run ls **/*.ts now?');
+    // Marks that open nothing stay.
+    expect(plainMarks('is a * b the same as b * a?')).toBe('is a * b the same as b * a?');
+    expect(plainMarks('rename snake_case_name?')).toBe('rename snake_case_name?');
+    expect(plainMarks('** not bold **')).toBe('** not bold **');
+    expect(plainMarks('a lone ` backtick?')).toBe('a lone ` backtick?');
   });
 
   it('context: the token count with no bar when the window is unknown; nothing with no count', () => {

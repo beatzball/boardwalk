@@ -81,3 +81,16 @@ the conventions the code will follow.
   the conversation through the board's live feed; after `/clear` it shows
   the new conversation and says so. A pane that closed while the board ran
   still opens for a day, from its transcript and roost's kept replies.
+- The board and the card detail have a new look (#61). A card that needs
+  you, or has failed, is drawn in its state's colour (amber, red), so it
+  shows from across the room and on a phone; every other card stays quiet,
+  with its state in a solid pill. Column names are big, over a bar in the
+  column's colour. Colour, type, space, shape, elevation and motion come
+  from one set of style tokens, light and dark, which the detail page shares.
+  Text meets WCAG AA contrast in both themes, and reduced motion turns the
+  one animation off. No fonts or files come from the network.
+- The board page at 60 cards is less than half its old size, 220 KiB of
+  HTML instead of 496 KiB: the cards now share one stylesheet in each
+  column, where each card used to carry its own copy (#55).
+- A WAITING card's question no longer shows Markdown marks: a peck's
+  `**Q1 · How many retries**` reads "Q1 · How many retries" (#77).

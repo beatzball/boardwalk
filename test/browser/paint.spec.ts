@@ -78,7 +78,7 @@ test(`first paint at ${PANES} cards is under 300 ms`, async () => {
 
   const first = await get();
   expect(first.status).toBe(200);
-  expect(first.body.match(/<bw-card /g)?.length, 'every pane is a card in the first paint').toBe(PANES);
+  expect(first.body.match(/<article class="card/g)?.length, 'every pane is a card in the first paint').toBe(PANES);
 
   const times: number[] = [];
   for (let i = 0; i < 25; i += 1) times.push((await get()).ms);
