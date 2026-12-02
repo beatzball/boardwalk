@@ -1,0 +1,195 @@
+/**
+ * The model of the fleet (card spec, section 9): each rule under "Applying an
+ * event line", the event log read at start, and a pane a status read no
+ * longer lists. Over the recorded status document and event lines.
+ */
+import { describe, expect, it } from 'vitest';
+import type { Card } from '../board/card.js';
+import { DIED_FOR_MS, FleetModel } from '../server/board/model.js';
+import { event, options, recordedEvents, recordedPane, recordedPanes, snapshot } from './lib/fleet-facts.js';
+
+const NOW = 1_796_183_200_000;
+const HOME = '/tmp/bw-0123456789ab-Fixture';
+
+const byKey = (cards: Card[]) => Object.fromEntries(cards.map((c) => [c.key, c]));
+
+function modelOf(...ids: string[]): FleetModel {
+  const model = new FleetModel(HOME);
+  model.applySnapshot(snapshot(ids.map((id) => recordedPane(id))));
+  return model;
+}
+
+const only = (model: FleetModel) => {
+  const cards = model.cards(NOW);
+  expect(cards).toHaveLength(1);
+  return cards[0]!;
+};
+
+describe('a status read', () => {
+  it('makes one card per card pane of the recorded document, in ATTENTION, WORKING and DONE as their badges say', () => {
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot(recordedPanes().filter((p) => p.id !== '%0')));
+    const cards = byKey(model.cards(NOW));
+    expect(cards['p-0t0-ga4-c']).toMatchObject({ column: 'working', name: 'api' });
+    expect(cards['p-ves-m71-0']).toMatchObject({ column: 'attention', chip: 'needs-you' });
+    expect(cards['p-ya1-z1f-w']).toMatchObject({ column: 'done' });
+    expect(cards['p-4h0-jxr-r']).toMatchObject({ column: 'attention', chip: 'failed' });
+  });
+
+  it('removes a pane it no longer lists, with no died card (step 5)', () => {
+    const model = modelOf('%1', '%3');
+    model.applySnapshot(snapshot([recordedPane('%3')]));
+    expect(model.cards(NOW).map((c) => c.key)).toEqual(['p-ya1-z1f-w']);
+  });
+
+  it('keeps the last good panes when a read fails', () => {
+    const model = modelOf('%1');
+    model.applySnapshot(snapshot([], { ok: false }));
+    expect(model.cards(NOW).map((c) => c.key)).toEqual(['p-0t0-ga4-c']);
+  });
+
+  it('keys a pane with no stable ID on tmp:<%N>, then on its ID once roost gives one', () => {
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot([recordedPane('%1', { roostId: null })]));
+    expect(only(model).key).toBe('tmp:%1');
+    model.applyEvent(event({ pane: '%1', from: 'working', to: 'done', turn: 4 }), NOW);
+    model.applySnapshot(snapshot([recordedPane('%1', { state: 'done' })], { startedAt: NOW + 1 }));
+    expect(only(model)).toMatchObject({ key: 'p-0t0-ga4-c', turn: 4 });
+  });
+
+  it('counts the status reads in a row that find a shell in a working pane (row 2)', () => {
+    const shell = recordedPane('%6');
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot([shell]));
+    expect(only(model).chip).toBe('working');
+    model.applySnapshot(snapshot([shell]));
+    expect(only(model)).toMatchObject({ chip: 'failed', reason: 'died: the agent left and a shell has the pane' });
+  });
+});
+
+describe('applying an event line (section 9)', () => {
+  it('state: sets state, since and turn', () => {
+    const model = modelOf('%1');
+    model.applyEvent(event({ pane: '%1', from: 'working', to: 'done', ts: 1_796_183_150, turn: 3 }), NOW);
+    expect(only(model)).toMatchObject({ column: 'done', since: 1_796_183_150, turn: 3 });
+  });
+
+  it('keeps the reason when the line goes to blocked or error', () => {
+    const model = modelOf('%1');
+    model.applyEvent(event({ pane: '%1', from: 'working', to: 'error', reason: 'Claude Code stopped: overloaded' }), NOW);
+    expect(only(model)).toMatchObject({ chip: 'failed', reason: 'Claude Code stopped: overloaded' });
+  });
+
+  it('to blocked: the dialog is not read yet, so it is never shown as answered', () => {
+    const answered = { at: 1, action: 'approve', option: null, by: 'program' };
+    const was = recordedPane('%2');
+    const model = new FleetModel(HOME);
+    // The last status read saw a dialog that `roost answer` answered (row 8).
+    model.applySnapshot(snapshot([{ ...was, dialog: { ...was.dialog!, answered } }]));
+    expect(only(model).column).toBe('working');
+    // A new dialog opens on the same pane.
+    model.applyEvent(event({ pane: '%2', event: 'blocked_on', from: 'blocked', to: 'blocked', reason: 'Bash: npm publish' }), NOW);
+    expect(only(model)).toMatchObject({ column: 'attention', chip: 'needs-you', reason: 'Bash: npm publish' });
+  });
+
+  it("blocked_on: the line's reason beats the pane option the status read saw before it", () => {
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot([recordedPane('%2', { options: options({ blockedOn: 'Bash: ls' }) })]));
+    expect(only(model).reason).toBe('Bash: ls');
+    model.applyEvent(event({ pane: '%2', event: 'blocked_on', from: 'blocked', to: 'blocked', reason: 'Bash: rm -rf /' }), NOW);
+    expect(only(model).reason).toBe('Bash: rm -rf /');
+  });
+
+  it('from blocked to anything else: the dialog is cleared', () => {
+    const model = modelOf('%2');
+    model.applyEvent(event({ pane: '%2', from: 'blocked', to: 'working' }), NOW);
+    expect(only(model)).toMatchObject({ column: 'working', chip: 'working' });
+  });
+
+  it('to anything but working: the held value is cleared', () => {
+    const model = modelOf('%4');
+    expect(only(model).chip).toBe('background');
+    model.applyEvent(event({ pane: '%4', from: 'working', to: 'done' }), NOW);
+    expect(only(model)).toMatchObject({ chip: 'done', background: null });
+  });
+
+  it('closed: a died card from working, blocked or error; removed from anything else', () => {
+    const model = modelOf('%1', '%2', '%3');
+    model.applyEvent(event({ pane: '%2', event: 'closed', from: 'blocked', to: null }), NOW);
+    model.applyEvent(event({ pane: '%3', event: 'closed', from: 'done', to: null }), NOW);
+    const cards = byKey(model.cards(NOW));
+    expect(cards['p-ves-m71-0']).toMatchObject({ column: 'attention', reason: 'died: the pane closed while it was blocked' });
+    expect(cards['p-ya1-z1f-w']).toBeUndefined();
+  });
+
+  it('a status read that started before the line arrived does not overwrite its state and since', () => {
+    const model = modelOf('%1');
+    model.applyEvent(event({ pane: '%1', from: 'working', to: 'done', ts: 1_796_183_150 }), NOW);
+    model.applySnapshot(snapshot([recordedPane('%1')], { startedAt: NOW - 1 }));
+    expect(only(model)).toMatchObject({ column: 'done', since: 1_796_183_150 });
+    // One that started after it does.
+    model.applySnapshot(snapshot([recordedPane('%1')], { startedAt: NOW + 1 }));
+    expect(only(model)).toMatchObject({ column: 'working', since: 1_796_183_071 });
+  });
+
+  it('a status read that started before a closed line does not bring the pane back', () => {
+    const model = modelOf('%1');
+    model.applyEvent(event({ pane: '%1', event: 'closed', from: 'done', to: null }), NOW);
+    model.applySnapshot(snapshot([recordedPane('%1')], { startedAt: NOW - 1 }));
+    expect(model.cards(NOW)).toEqual([]);
+  });
+
+  it('asks for a status read on a line for a pane it does not know', () => {
+    const model = modelOf('%1');
+    expect(model.applyEvent(event({ pane: '%42', to: 'working' }), NOW)).toEqual({ unknownPane: true, newServer: false });
+  });
+
+  it('says to start again when the line is from another tmux server (step 4)', () => {
+    const model = modelOf('%1');
+    model.applyEvent(event({ pane: '%1', to: 'working' }), NOW);
+    expect(model.applyEvent(event({ pane: '%1', to: 'done', server: '1796199999-1' }), NOW).newServer).toBe(true);
+  });
+});
+
+describe('the event log, read once at start (step 1)', () => {
+  it("takes each pane's turn and reasons from its last lines", () => {
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot(recordedPanes().filter((p) => p.id !== '%0')));
+    model.applyLog(recordedEvents(), NOW);
+    const cards = byKey(model.cards(NOW));
+    expect(cards['p-ya1-z1f-w']!.turn).toBe(2);
+    const lint = recordedEvents().filter((e) => e.pane === '%5' && e.to === 'error').at(-1)!;
+    expect(cards['p-4h0-jxr-r']!.reason).toBe(lint.reason);
+  });
+
+  it('makes a died card for a pane that closed while it worked in the last 24 hours, and none older', () => {
+    const model = modelOf('%1');
+    const server = '1796183071-95033';
+    model.applyLog(
+      [
+        event({ pane: '%1', to: 'working', server }),
+        event({ pane: '%30', event: 'closed', from: 'working', server, ts: NOW / 1000 - 60, turn: 5 }),
+        event({ pane: '%31', event: 'closed', from: 'error', server, ts: NOW / 1000 - DIED_FOR_MS / 1000 - 60 }),
+        event({ pane: '%32', event: 'closed', from: 'done', server, ts: NOW / 1000 - 60 }),
+      ],
+      NOW,
+    );
+    const died = model.cards(NOW).filter((c) => c.chip === 'failed');
+    expect(died).toHaveLength(1);
+    expect(died[0]).toMatchObject({
+      pane: { id: '%30' },
+      column: 'attention',
+      reason: 'died: the pane closed while it was working',
+      turn: 5,
+    });
+  });
+
+  it('drops a died card after 24 hours (the tick)', () => {
+    const model = modelOf('%1');
+    model.applyEvent(event({ pane: '%1', event: 'closed', from: 'working', ts: NOW / 1000 }), NOW);
+    model.expire(NOW + DIED_FOR_MS - 1000);
+    expect(model.cards(NOW)).toHaveLength(1);
+    model.expire(NOW + DIED_FOR_MS);
+    expect(model.cards(NOW)).toEqual([]);
+  });
+});

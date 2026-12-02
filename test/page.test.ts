@@ -1,16 +1,198 @@
-import { describe, expect, it } from 'vitest';
+/**
+ * The home page as the server renders it: the real board in the first
+ * paint, not a spinner (issue #7). These read the HTML the server sends; the
+ * browser suite (test/browser/board.spec.ts) checks what is drawn.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
 import { html } from 'lit';
 import { render } from '@lit-labs/ssr';
 import { collectResult } from '@lit-labs/ssr/lib/render-result.js';
+import type { H3Event } from 'h3';
+import type { PageBoard } from '../board/card.js';
+import { decodePageBoard, encodePageBoard, loadPageBoard, setBoardLoader } from '../board/page-board.js';
+import { OUTSIDE_LINE } from '../board/display.js';
 import '../pages/index.js';
+import { card, threeCards } from './lib/cards.js';
 
-describe('the home page', () => {
-  it('renders on the server into a declarative shadow root', async () => {
-    const out = await collectResult(render(html`<page-home></page-home>`));
+async function renderPage(board: PageBoard): Promise<string> {
+  return collectResult(render(html`<page-home .serverData=${encodePageBoard(board)}></page-home>`));
+}
 
-    // The phone gets HTML first: the heading must be in the server's output,
-    // inside the shadow root the browser attaches without running a script.
+const board = (fields: Partial<PageBoard> = {}): PageBoard => ({
+  model: 'm-test',
+  at: 1_796_140_000_000,
+  cards: [],
+  warnings: [],
+  ...fields,
+});
+
+/**
+ * Which column each card name falls in: the columns render one after
+ * another, so a card belongs to the last column label before it.
+ */
+function columnOfEach(out: string, names: string[]): Record<string, string> {
+  const marks = [...out.matchAll(/<section aria-label="([A-Za-z]+)"/g)].map((m) => ({ at: m.index!, label: m[1] }));
+  const found: Record<string, string> = {};
+  for (const name of names) {
+    const at = out.indexOf(`>${name}<`);
+    expect(at, `${name} is in the page`).toBeGreaterThan(-1);
+    found[name] = marks.filter((m) => m.at < at).at(-1)?.label ?? 'none';
+  }
+  return found;
+}
+
+afterEach(() => setBoardLoader(null));
+
+describe('the home page, rendered on the server', () => {
+  it('renders into declarative shadow roots, so the phone gets HTML first', async () => {
+    const out = await renderPage(board());
     expect(out).toContain('<template shadowroot="open" shadowrootmode="open">');
-    expect(out).toContain('boardwalk: nothing to show yet');
+  });
+
+  it('draws every column, and says what an empty one means', async () => {
+    const out = await renderPage(board());
+    const labels = [...out.matchAll(/<section aria-label="([A-Za-z]+)"/g)].map((m) => m[1]);
+    expect(labels).toEqual(['Attention', 'Idle', 'Waiting', 'Working', 'Done']);
+    expect(out).toContain('Nobody needs you.');
+    expect(out).toContain('Nothing running.');
+  });
+
+  it('puts each card in its column', async () => {
+    const out = await renderPage(board({ cards: threeCards() }));
+    expect(columnOfEach(out, ['blocked-agent', 'working-agent', 'done-agent'])).toEqual({
+      'blocked-agent': 'Attention',
+      'working-agent': 'Working',
+      'done-agent': 'Done',
+    });
+  });
+
+  it("draws DONE's groups under their headings", async () => {
+    const out = await renderPage(
+      board({
+        cards: [
+          card({ name: 'lands', column: 'done', group: 'landing', chip: 'done' }),
+          card({ name: 'review-me', column: 'done', group: 'review', chip: 'done' }),
+        ],
+      }),
+    );
+    const landing = out.indexOf('>Landing<');
+    const review = out.indexOf('>Ready for review<');
+    expect(landing).toBeGreaterThan(-1);
+    expect(review).toBeGreaterThan(landing);
+    expect(out.indexOf('>lands<')).toBeGreaterThan(landing);
+    expect(out.indexOf('>review-me<')).toBeGreaterThan(review);
+    expect(out).not.toContain('>Done</h3>');
+  });
+
+  it('marks the card and column for the stylesheet: its chip, and ATTENTION when filled', async () => {
+    const out = await renderPage(board({ cards: threeCards() }));
+    expect(out).toMatch(/<bw-card[^>]* chip="needs-you"/);
+    expect(out).toMatch(/<bw-column[^>]* column="attention"[^>]* filled/);
+  });
+
+  it('shows the reason a card needs you', async () => {
+    const out = await renderPage(board({ cards: threeCards() }));
+    expect(out).toContain('Bash: rm -rf build/');
+  });
+
+  it('puts the sensitive class on everything that shows chat text or a path', async () => {
+    const out = await renderPage(
+      board({
+        cards: [
+          card({
+            name: 'secret-name',
+            dir: '~/secret/dir',
+            project: 'secret-project',
+            branch: 'secret-branch',
+            column: 'attention',
+            chip: 'needs-you',
+            reason: 'secret-reason',
+            prompt: { text: 'secret-prompt', at: 1 },
+            reply: { text: 'secret-reply', at: 1, final: true },
+          }),
+        ],
+      }),
+    );
+    for (const text of ['name', 'dir', 'project', 'branch', 'reason', 'prompt', 'reply']) {
+      // The element whose text this is, or whose child it is, has the class.
+      const at = out.indexOf(`secret-${text}`);
+      const open = out.lastIndexOf('<', out.lastIndexOf('class="', at));
+      expect(out.slice(open, at), `secret-${text}`).toMatch(/class="[^"]*\bsensitive\b/);
+    }
+  });
+
+  it('shows chat text as text, never as markup', async () => {
+    const out = await renderPage(
+      board({ cards: [card({ reply: { text: '<img src=x onerror=alert(1)>', at: 1, final: true } })] }),
+    );
+    expect(out).not.toContain('<img src=x');
+    expect(out).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+
+  it('greys a session outside roost and says why it cannot be reached', async () => {
+    const out = await renderPage(board({ cards: [card({ origin: 'outside', pane: null, chip: 'outside' })] }));
+    expect(out).toContain(OUTSIDE_LINE);
+    expect(out).toContain('<article class="outside"');
+  });
+
+  it('shows each warning at the top, in words, and still draws the board', async () => {
+    const out = await renderPage(board({ warnings: [{ code: 'roost-down', text: 'roost is not running' }] }));
+    expect(out).toContain('roost is not running');
+    expect(out.indexOf('roost is not running')).toBeLessThan(out.indexOf('aria-label="Attention"'));
+    expect(out).toContain('Nobody needs you.');
+  });
+
+  it('says the board is as of the time the server took it, not that it is live', async () => {
+    const out = await renderPage(board({ at: new Date(2026, 11, 1, 11, 7, 42).getTime() }));
+    expect(out).toContain('As of 11:07:42');
+    expect(out).not.toContain('>Live<');
+  });
+
+  it('says what each unknown field shows, not a blank', async () => {
+    const out = await renderPage(board({ cards: [card({ harness: null, dir: null, prompt: null, reply: null })] }));
+    expect(out).toContain('unknown harness');
+    expect(out).toContain('directory unknown');
+    expect(out).toContain('no prompt yet');
+    expect(out).toContain('no reply recorded');
+  });
+});
+
+describe('the board in the page data', () => {
+  it('holds no < from a card, so a reply cannot end the script element early', () => {
+    const evil = '<!--<script>x</script><!--';
+    const data = encodePageBoard(board({ cards: [card({ reply: { text: evil, at: 1, final: true } })] }));
+    // litro writes JSON.stringify(data) into the page.
+    expect(JSON.stringify(data)).not.toContain('<');
+    expect(decodePageBoard(JSON.parse(JSON.stringify(data)))?.cards[0].reply?.text).toBe(evil);
+  });
+
+  it('decodes to null when the data is not a board', () => {
+    expect(decodePageBoard(null)).toBeNull();
+    expect(decodePageBoard({ board: '{' })).toBeNull();
+    expect(decodePageBoard({ board: '{"cards":1}' })).toBeNull();
+  });
+
+  const event = {} as H3Event;
+
+  it('loads the board from the loader the server plugin set', async () => {
+    const b = board({ cards: [card({ name: 'loaded' })] });
+    setBoardLoader(async () => b);
+    expect(decodePageBoard(await loadPageBoard(event))).toEqual(b);
+  });
+
+  it('a loader that fails still gives a board, empty, with a warning that says why', async () => {
+    setBoardLoader(async () => {
+      throw new Error('roost status timed out');
+    });
+    const got = decodePageBoard(await loadPageBoard(event));
+    expect(got?.cards).toEqual([]);
+    expect(got?.model).toBe('');
+    expect(got?.warnings[0].text).toContain('roost status timed out');
+  });
+
+  it('no loader at all gives an empty board with a warning', async () => {
+    const got = decodePageBoard(await loadPageBoard(event));
+    expect(got?.cards).toEqual([]);
+    expect(got?.warnings).toHaveLength(1);
   });
 });

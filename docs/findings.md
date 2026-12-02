@@ -359,3 +359,38 @@ macOS 26.3. Read-only: `claude agents --help`, `claude agents --json`
 - **`roost status --json` with no server** exits 0 and prints `"running":
   false` with both lists empty, and writes nothing. The reader shows it as
   `roost-down` (`test/fixtures/roost/status-not-running.json`).
+
+## The board page (issue #7)
+
+Measured 2026-12-02 on roost 0.15.1, tmux 3.6, Node 24.22.1 and an Apple
+M4 Max, macOS 26.3, against throwaway roost servers with fake agents
+(test/lib). The live fleet was read once, read-only, for the names below
+(counts only).
+
+- **First paint at 60 cards: median 46 ms, slowest 60 ms** over 25 requests
+  to the built board, timed from just before each request to its last byte
+  over loopback (`test/browser/paint.spec.ts`). The 60 panes each report as
+  Claude Code (`roost identify`, `roost state`) and carry a fixture
+  transcript; the page is 480 KiB (#55). The first request after start took
+  613 ms: it waits for the first build (section 9, "Targets").
+- **A state change on screen: 242 to 376 ms** over four runs, from `roost
+  state working` returning in the agent's pane to the card being drawn in
+  WORKING, looked for at every frame in the page
+  (`test/browser/live.spec.ts`). Most of it is roost's own wait: it checks
+  its log twice a second, so a run can take up to half a second more than
+  another.
+- **The turn on the line that ends a turn is N or N+1.** When one call
+  records the reply and sets the badge (roost's own Stop hook), the `done`
+  line names the turn it recorded, N. When the reply is recorded by one call
+  (`roost reply`) and the badge set by another, the `done` line names N+1:
+  roost numbers a line by the turn not yet recorded (`roost_events__turn`).
+  So the card reads `roost read --json --turn N` first and, when that turn
+  is not recorded, `roost read --json`.
+- **`roost read --json --turn N` answers `source: "record"`**, and a plain
+  read answers `"reply"`; both are the recorded reply. The card takes either
+  when `stale` is false (card spec, section 5).
+- **roost names a pane nobody named after its harness.** On the live fleet,
+  17 of the 54 panes with a harness had `name` equal to `harness`
+  (`claude`), and each of their windows had another name. A card called
+  "claude" says nothing, so a name that is only a harness's counts as none,
+  and the window's name is next (card spec, section 5).

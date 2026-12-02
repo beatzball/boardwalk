@@ -1,0 +1,195 @@
+/**
+ * The words the board shows for each card field, including what it shows
+ * when a field is unknown (card spec, section 5, "shows when unknown").
+ *
+ * Pure functions of a card and a clock, so the server's render and the
+ * page's render say the same thing, and each rule is a unit test
+ * (test/board-display.test.ts).
+ */
+import type { Card, CardContext, CardReview, Chip, Column, Group } from './card.js';
+
+export const COLUMN_LABEL: Record<Column, string> = {
+  attention: 'Attention',
+  pinned: 'Pinned',
+  idle: 'Idle',
+  waiting: 'Waiting',
+  working: 'Working',
+  done: 'Done',
+};
+
+/** What an empty column says. It tells you the state, not that a list is empty. */
+export const COLUMN_EMPTY: Record<Column, string> = {
+  attention: 'Nobody needs you.',
+  pinned: 'Nothing pinned.',
+  idle: 'No idle agents.',
+  waiting: 'No questions waiting.',
+  working: 'Nothing running.',
+  done: 'Nothing finished lately.',
+};
+
+export const GROUP_LABEL: Record<Group, string> = {
+  landing: 'Landing',
+  review: 'Ready for review',
+  done: 'Done',
+};
+
+export const CHIP_LABEL: Record<Chip, string> = {
+  'needs-you': 'needs you',
+  failed: 'failed',
+  working: 'working',
+  background: 'background',
+  waiting: 'waiting',
+  done: 'done',
+  idle: 'idle',
+  interrupted: 'interrupted',
+  unknown: 'unknown',
+  outside: 'outside',
+};
+
+/** The line a session outside roost carries (spec section 2). */
+export const OUTSIDE_LINE = 'not in a roost pane: the board cannot reach it';
+
+const HARNESS_NAME: Record<string, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  opencode: 'opencode',
+  copilot: 'Copilot CLI',
+  pi: 'pi',
+};
+
+export function harnessText(harness: string | null): string {
+  if (harness === null || harness === '') return 'unknown harness';
+  return HARNESS_NAME[harness] ?? harness;
+}
+
+export function dirText(dir: string | null): string {
+  return dir ?? 'directory unknown';
+}
+
+export function projectText(project: string | null): string {
+  return project ?? 'no project';
+}
+
+/** The name, or the pane's `%N` when the source gave an empty one. */
+export function nameText(card: Card): string {
+  return card.name || card.pane?.id || card.key;
+}
+
+/** The harnesses whose transcript the board reads (spec section 5). */
+const READS_TRANSCRIPT: ReadonlySet<string> = new Set(['claude', 'codex']);
+
+/**
+ * The last prompt, or why there is none. For a harness the board reads no
+ * transcript for, the prompt is not recorded anywhere the board can see;
+ * for one it reads, there has been no prompt yet.
+ */
+export function promptText(card: Card): string {
+  if (card.prompt) return card.prompt.text;
+  const h = card.harness;
+  if (h === null || READS_TRANSCRIPT.has(h)) return 'no prompt yet';
+  if (h === 'pi') return 'not read in Phase 1';
+  return `not recorded by ${h}`;
+}
+
+export function replyText(card: Card): string {
+  return card.reply ? card.reply.text : 'no reply recorded';
+}
+
+/**
+ * The reason line. A card that needs you or failed always says why, and
+ * when no source could tell, it says that instead (spec section 5, "blocked
+ * on" and "error reason").
+ */
+export function reasonText(card: Card): string | null {
+  if (card.reason) return card.reason;
+  if (card.chip === 'needs-you') return 'a dialog roost could not name';
+  if (card.chip === 'failed') return 'failed, no reason recorded';
+  return null;
+}
+
+/** How long ago an epoch-seconds time was, at `nowMs`. */
+export function ageText(atSeconds: number, nowMs: number): string {
+  const seconds = Math.floor(nowMs / 1000 - atSeconds);
+  if (seconds < 60) return 'just now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} d ago`;
+}
+
+function two(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** A time of day, `11:07:42`, in this machine's time zone. */
+export function clockText(ms: number): string {
+  const d = new Date(ms);
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+}
+
+/** A token count, short: `812`, `4.2k`, `45k`, `1.2M`. */
+export function tokensText(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 10_000) return `${(n / 1000).toFixed(1)}k`;
+  if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+export interface ContextView {
+  /** `45k of 200k`, or `45k` when the window is not known. */
+  text: string;
+  /** 0 to 1, or null: then the page draws the count with no bar. */
+  fraction: number | null;
+}
+
+export function contextView(context: CardContext | null): ContextView | null {
+  if (!context) return null;
+  if (context.window === null || context.window <= 0) {
+    return { text: `${tokensText(context.used)} tokens`, fraction: null };
+  }
+  return {
+    text: `${tokensText(context.used)} of ${tokensText(context.window)}`,
+    fraction: Math.min(1, Math.max(0, context.used / context.window)),
+  };
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export function subagentsText(n: number | null): string | null {
+  return n !== null && n > 0 ? plural(n, 'subagent', 'subagents') : null;
+}
+
+export function backgroundText(bg: number | 'held' | null): string | null {
+  if (bg === null) return null;
+  if (bg === 'held') return 'background work';
+  return plural(bg, 'background task', 'background tasks');
+}
+
+export interface ReviewView {
+  /** `+42 −18`, or null when there is no change. */
+  size: string | null;
+  /** The tree has changes that are not committed. */
+  dirty: boolean;
+  /** `↑3`, `↑3 ↓1`, or null. */
+  aheadBehind: string | null;
+  /** `#12`, with whether it is a draft. */
+  pr: { text: string; draft: boolean; checks: 'pass' | 'fail' | 'pending' | null } | null;
+}
+
+/** The review state as the card draws it (spec section 6). */
+export function reviewView(review: CardReview | null): ReviewView | null {
+  if (!review) return null;
+  const size = review.added > 0 || review.removed > 0 ? `+${review.added} −${review.removed}` : null;
+  const parts: string[] = [];
+  if (review.ahead !== null && review.ahead > 0) parts.push(`↑${review.ahead}`);
+  if (review.behind !== null && review.behind > 0) parts.push(`↓${review.behind}`);
+  const pr = review.pr ? { text: `#${review.pr.number}`, draft: review.pr.draft, checks: review.pr.checks } : null;
+  if (!size && !review.dirty && parts.length === 0 && !pr) return null;
+  return { size, dirty: review.dirty, aheadBehind: parts.length ? parts.join(' ') : null, pr };
+}
+
+/** What a check state says, in words, for a screen reader and a tooltip. */
+export const CHECKS_TEXT = { pass: 'checks pass', fail: 'checks fail', pending: 'checks running' } as const;

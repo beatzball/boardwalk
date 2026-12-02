@@ -1,0 +1,205 @@
+/**
+ * The model of the fleet (card spec, section 9): one per board server,
+ * updated in place, never rebuilt per change. It knows panes, died panes and
+ * sessions outside roost, and turns them into cards with build.ts. It runs
+ * nothing: fleet-source.ts reads roost and feeds it here.
+ *
+ * What it applies, and the spec's rule for each:
+ *
+ * - **a status read** (`applySnapshot`): the panes now. A pane it no longer
+ *   lists is gone (step 5). A read that started before an event line for a
+ *   pane arrived does not overwrite that pane's state, since, dialog or held
+ *   value: the event is newer.
+ * - **the event log at start** (`applyLog`): the turn and reasons of each
+ *   pane's last lines, and a died card for each pane that closed while it
+ *   worked in the last 24 hours (step 1).
+ * - **an event line** (`applyEvent`): "Applying an event line".
+ */
+import type { Card } from '../../board/card.js';
+import type { FleetSnapshot, OutsideSession, RoostEvent } from '../fleet/index.js';
+import {
+  closedLineCard,
+  DIALOG_NOT_READ,
+  DIED_FROM,
+  diedCard,
+  freshFacts,
+  outsideCard,
+  paneCard,
+  paneKey,
+  rawDir,
+  type PaneFacts,
+} from './build.js';
+
+/** A died card stays this long (row 1). */
+export const DIED_FOR_MS = 24 * 60 * 60 * 1000;
+
+interface Entry extends PaneFacts {
+  /** When an event line last set the state, in epoch ms; `null` once a newer status read took over. */
+  eventAt: number | null;
+  /** `ts` of the pane's last event line, for `since` when roost gives none. */
+  lastEventTs: number | null;
+}
+
+interface Died {
+  card: Card;
+  /** Epoch seconds of the closed line. */
+  at: number;
+}
+
+/** What an event line asks of the caller. */
+export interface EventResult {
+  /** The line named a `%N` the model does not know: read `status` again. */
+  unknownPane: boolean;
+  /** The tmux server changed: every `%N` may mean another pane. Start again (step 4). */
+  newServer: boolean;
+}
+
+export class FleetModel {
+  /** Live panes, by `%N`. */
+  private panes = new Map<string, Entry>();
+  private died = new Map<string, Died>();
+  /** When a `closed` line removed each pane, in epoch ms: an older status read must not bring it back. */
+  private closedAt = new Map<string, number>();
+  private outside: OutsideSession[] = [];
+  /** The tmux server's boot key, from the event lines. */
+  server: string | null = null;
+
+  constructor(
+    private readonly home: string,
+    /** The project of a directory, from git, or `null` while unknown (section 5). */
+    private readonly projectOf: (dir: string | null) => string | null = () => null,
+  ) {}
+
+  /** The facts of every live pane, for the source's transcript and reply reads. */
+  facts(): Iterable<PaneFacts> {
+    return this.panes.values();
+  }
+
+  factsOf(paneId: string): PaneFacts | undefined {
+    return this.panes.get(paneId);
+  }
+
+  outsideSessions(): readonly OutsideSession[] {
+    return this.outside;
+  }
+
+  applySnapshot(snap: FleetSnapshot): void {
+    this.outside = snap.outside;
+    // A failed read gives the last good panes, unchanged: nothing to apply.
+    if (!snap.ok) return;
+    const next = new Map<string, Entry>();
+    for (const pane of snap.panes) {
+      const closed = this.closedAt.get(pane.id);
+      if (closed !== undefined && snap.startedAt < closed) continue;
+      const was = this.panes.get(pane.id);
+      const same = was !== undefined && (was.pane.roostId === pane.roostId || was.pane.roostId === null);
+      if (!same) {
+        next.set(pane.id, { ...freshFacts(pane), since: pane.since, eventAt: null, lastEventTs: null });
+        continue;
+      }
+      was.pane = pane;
+      was.shellReads = pane.shell ? was.shellReads + 1 : 0;
+      if (was.eventAt === null || snap.startedAt >= was.eventAt) {
+        was.state = pane.state;
+        was.since = pane.since ?? was.lastEventTs;
+        was.dialog = pane.dialog;
+        was.background = pane.background;
+        was.fromEvent = false;
+        was.eventAt = null;
+      }
+      next.set(pane.id, was);
+    }
+    this.panes = next;
+    for (const [id, at] of this.closedAt) if (snap.startedAt >= at) this.closedAt.delete(id);
+  }
+
+  /** The whole log, once, at start (step 1). `nowMs` dates the 24 hours of died cards. */
+  applyLog(lines: readonly RoostEvent[], nowMs: number): void {
+    this.server = lines.length ? lines[lines.length - 1]!.server : null;
+    for (const e of lines) {
+      const recent = nowMs - e.ts * 1000 < DIED_FOR_MS;
+      if (e.event === 'closed') {
+        if (recent && e.from !== null && DIED_FROM.has(e.from) && !(e.server === this.server && this.panes.has(e.pane))) {
+          const key = `died:${e.server}:${e.pane}`;
+          this.died.set(key, { card: diedCard(closedLineCard(key, e.pane, e.ts, e.turn), e.from, e.ts), at: e.ts });
+        }
+        continue;
+      }
+      // A line from an older server names some other pane by this `%N`.
+      if (e.server !== this.server) continue;
+      const entry = this.panes.get(e.pane);
+      if (!entry || (e.event !== 'state' && e.event !== 'blocked_on')) continue;
+      entry.turn = e.turn;
+      entry.lastEventTs = e.ts;
+      if (entry.since === null) entry.since = e.ts;
+      keepReason(entry, e);
+    }
+  }
+
+  applyEvent(e: RoostEvent, nowMs: number): EventResult {
+    if (this.server !== null && e.server !== this.server) return { unknownPane: false, newServer: true };
+    this.server = e.server;
+    const entry = this.panes.get(e.pane);
+    if (e.event === 'closed') {
+      this.closedAt.set(e.pane, nowMs);
+      if (entry) {
+        this.panes.delete(e.pane);
+        if (e.from !== null && DIED_FROM.has(e.from)) {
+          const card = this.cardOf(entry, nowMs);
+          this.died.set(card.key, { card: diedCard(card, e.from, e.ts), at: e.ts });
+        }
+      } else if (e.from !== null && DIED_FROM.has(e.from)) {
+        const key = `died:${e.server}:${e.pane}`;
+        this.died.set(key, { card: diedCard(closedLineCard(key, e.pane, e.ts, e.turn), e.from, e.ts), at: e.ts });
+      }
+      return { unknownPane: false, newServer: false };
+    }
+    if (e.event !== 'state' && e.event !== 'blocked_on') return { unknownPane: false, newServer: false };
+    if (!entry) return { unknownPane: true, newServer: false };
+    entry.state = e.to;
+    entry.since = e.ts;
+    entry.turn = e.turn;
+    entry.lastEventTs = e.ts;
+    keepReason(entry, e);
+    if (e.to === 'blocked') entry.dialog = DIALOG_NOT_READ;
+    else if (e.from === 'blocked') entry.dialog = null;
+    if (e.to !== 'working') entry.background = null;
+    entry.fromEvent = true;
+    entry.eventAt = nowMs;
+    return { unknownPane: false, newServer: false };
+  }
+
+  /** Drop died cards older than 24 hours (the 30 s tick). */
+  expire(nowMs: number): void {
+    for (const [key, d] of this.died) if (nowMs - d.at * 1000 >= DIED_FOR_MS) this.died.delete(key);
+  }
+
+  private cardOf(f: PaneFacts, nowMs: number): Card {
+    return paneCard(f, nowMs, this.home, this.projectOf(rawDir(f)));
+  }
+
+  /** Every card, unsorted: the page sorts (board/columns.ts). */
+  cards(nowMs: number): Card[] {
+    const out: Card[] = [];
+    const keys = new Set<string>();
+    for (const f of this.panes.values()) {
+      const card = this.cardOf(f, nowMs);
+      keys.add(card.key);
+      out.push(card);
+    }
+    for (const [key, d] of this.died) if (!keys.has(key)) out.push(d.card);
+    for (const o of this.outside) out.push(outsideCard(o, this.home, this.projectOf(o.cwd)));
+    return out;
+  }
+
+  /** The key a live pane's card has now. */
+  keyOf(paneId: string): string | null {
+    const e = this.panes.get(paneId);
+    return e ? paneKey(e.pane) : null;
+  }
+}
+
+function keepReason(entry: PaneFacts, e: RoostEvent): void {
+  if (e.to === 'blocked' && e.reason) entry.blockedReason = e.reason;
+  if (e.to === 'error' && e.reason) entry.errorReason = e.reason;
+}

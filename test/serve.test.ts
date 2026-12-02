@@ -30,7 +30,9 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const PAGE_TEXT = 'boardwalk: nothing to show yet';
+// The board's first column, drawn by the server: in the page only when the
+// board itself was rendered, never in a refusal.
+const PAGE_TEXT = '<section aria-label="Attention">';
 
 /** The one-time link a server prints when it starts (server/gate/gate.ts). */
 const LINK = /http:\/\/127\.0\.0\.1:\d+\/__boardwalk\/session\?token=[A-Za-z0-9_-]+/;
