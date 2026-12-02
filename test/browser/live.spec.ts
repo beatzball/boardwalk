@@ -2,8 +2,8 @@
  * The board against a real throwaway roost server (issue #7, "Done when"):
  * three fake agents, working, blocked and done, each visible in its column;
  * a state change on screen without a reload, within a second (card spec,
- * section 9, "Targets"); a pane that closes while it works, in DONE under
- * "Ended unexpectedly" (#64); a reply that is a peck, in WAITING (#73); a
+ * section 9, "Targets"); an intentional and an unexplained close (#69);
+ * a reply that is a peck, in WAITING (#73); a
  * planted control that hides the columns and must fail the check; and, with
  * roost not running or not named, the page draws the board with the warning,
  * not an error page.
@@ -126,47 +126,65 @@ test('a state change shows up without a reload, within a second', async ({ brows
   await page.context().close();
 });
 
-test('a pane that closes while working shows in DONE under "Ended unexpectedly", not in ATTENTION (#64)', async ({
-  browser,
-}) => {
+test('a deliberate close removes the working card and an unexplained close leaves an ended card (#69)', async ({ browser }) => {
+  const closing = await server.spawnAgent({ name: 'closing-agent' });
   const ending = await server.spawnAgent({ name: 'ending-agent' });
+  await closing.working();
   await ending.working();
   const page = await openOn(browser, board);
   await page.goto(board.url);
-  await expectShown(cardIn(page, 'Working', 'ending-agent'));
-  // How many agents the board counts now, ending-agent among them. The
-  // checks below compare with this, so they hold however many agents the
-  // tests before this one made.
+  await expect(live(page)).toHaveCount(1);
+  const closingWorking = cardIn(page, 'Working', 'closing-agent');
+  const endingWorking = cardIn(page, 'Working', 'ending-agent');
+  await closingWorking.scrollIntoViewIfNeeded();
+  await expectShown(closingWorking);
+  await endingWorking.scrollIntoViewIfNeeded();
+  await expectShown(endingWorking);
   const summary = page.locator('bw-board p.summary');
   const agents = Number(/^(\d+) agents?,/.exec(((await summary.textContent()) ?? '').trim())?.[1]);
   expect(agents, 'the summary names a count of agents').toBeGreaterThan(0);
 
-  // The agent exits and its pane closes while it works: roost writes a
-  // `closed` line from `working` (row 1 of the truth table).
-  await ending.close();
-  await expectShown(cardInGroup(page, 'Ended unexpectedly', 'ending-agent'));
-  await expect(cardInGroup(page, 'Ended unexpectedly', 'ending-agent')).toContainText(
-    'died: the pane closed while it was working',
-  );
+  // Plain close refuses a working badge. Clear the fixture's badge without
+  // writing a new state event so the close still follows `working` in the log.
+  expect((await server.tmux(['set-option', '-pu', '-t', closing.pane, '@agent_state'])).code).toBe(0);
+  expect((await server.roost(['close', closing.pane])).code).toBe(0);
+  expect(await closing.expectClosed()).toMatchObject({ from: 'working', reason: 'roost close' });
+
+  // Simulate the removal hook of an older config: it reconciles the closed
+  // window without passing evidence of what closed it.
+  const boot = (await server.events(ending.pane)).at(-1)!.server;
+  expect((await server.tmux(['set-hook', '-gu', 'window-unlinked[98]'])).code).toBe(0);
+  try {
+    expect((await server.tmux(['kill-window', '-t', ending.pane])).code).toBe(0);
+    expect((await server.roost(['events', '--reconcile', server.socket, boot])).code).toBe(0);
+    expect(await ending.expectClosed()).toMatchObject({ from: 'working', reason: 'unknown' });
+  } finally {
+    expect((await server.tmux(['source-file', path.join(server.roostHome, 'tmux/roost.conf')])).code).toBe(0);
+  }
+
+  const endedCard = cardInGroup(page, 'Ended unexpectedly', 'ending-agent');
+  await endedCard.scrollIntoViewIfNeeded();
+  await expectShown(endedCard);
+  await expectShown(endedCard.getByText(
+    'died: the pane closed while it was working (roost could not determine the close reason)',
+    { exact: true },
+  ));
+  const cardNamed = (name: string) => page.getByRole('article', { name, exact: true, includeHidden: true });
+  const expectRemoved = (name: string, timeout?: number) => expect(cardNamed(name)).toHaveCount(0, { timeout });
+  await expectRemoved('closing-agent');
   await expect(cardIn(page, 'Attention', 'ending-agent')).toHaveCount(0);
   await expect(cardIn(page, 'Working', 'ending-agent')).toHaveCount(0);
-  // One died card for the pane, not two: a second `closed` line for it once
-  // made another, with no name (#78).
-  const ended = column(page, 'Done').getByRole('group', { name: 'Ended unexpectedly', exact: true, includeHidden: true });
-  await expect(ended.getByRole('article', { includeHidden: true })).toHaveCount(1);
-  // The same number of agents as before the close, and only the blocked one
-  // needs you: the ended card is still an agent, once, but it needs no one.
-  await expect(summary).toHaveText(`${agents} agents, 1 needs you`);
+  // The deliberate close reduced the count by one. The unexplained close
+  // left one card for that pane, and only the blocked agent needs you.
+  await expect(summary).toHaveText(`${agents - 1} agents, 1 needs you`);
 
-  // Planted control, must fail the check: a card that is on screen, but in
-  // another column, is not found in the group. So the check above looked
-  // inside the group, not anywhere on the page.
-  await expectShown(cardIn(page, 'Attention', 'blocked-agent'));
-  const failure = await expectShown(cardInGroup(page, 'Ended unexpectedly', 'blocked-agent'), { timeout: 2_000 }).then(
+  // Planted control: the close without reason evidence must fail the same
+  // absence check. Treating the deliberate close that way would fail above.
+  const failure = await expectRemoved('ending-agent', 500).then(
     () => null,
     (err: Error) => err,
   );
-  expect(failure, 'the check found a card outside the "Ended unexpectedly" group').not.toBeNull();
+  expect(failure, 'the absence check passed for the visible ended card').not.toBeNull();
   await page.context().close();
 });
 

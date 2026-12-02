@@ -208,7 +208,7 @@ export interface RoostEvent {
   from: string | null;
   to: string | null;
   turn: number | null;
-  /** What a dialog asks, or why a pane is in error; `""` otherwise. */
+  /** What a dialog asks, why a pane is in error, or how it closed (roost 0.18.0). */
   reason: string;
   cursor: string;
 }

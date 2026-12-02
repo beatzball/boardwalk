@@ -75,6 +75,9 @@ the conventions the code will follow.
   as failed and leaves after 24 hours, and the header no longer counts it as
   needing you. An agent that left a shell in its pane stays in ATTENTION
   (#64).
+- The board removes cards when roost reports a deliberate pane close. In
+  "Ended unexpectedly", cards show how the pane closed. A program that
+  exited leaves a card only if its pane was blocked or in error (#69).
 - A card's name now opens its detail page (#8): the whole conversation,
   oldest first, from the transcript, 100 messages at a time with a button
   for the ones before. The newest reply is the one roost recorded, whole.

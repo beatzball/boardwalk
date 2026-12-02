@@ -11,8 +11,8 @@
  *   pane arrived does not overwrite that pane's state, since, dialog or held
  *   value: the event is newer.
  * - **the event log at start** (`applyLog`): the turn and reasons of each
- *   pane's last lines, and a died card for each pane that closed while it
- *   worked in the last 24 hours (step 1).
+ *   pane's last lines, and a died card for each unexpected close in the
+ *   last 24 hours (step 1).
  * - **an event line** (`applyEvent`): "Applying an event line".
  */
 import type { Card } from '../../board/card.js';
@@ -21,8 +21,8 @@ import {
   agentLeft,
   closedLineCard,
   DIALOG_NOT_READ,
-  DIED_FROM,
   diedCard,
+  diedReason,
   freshFacts,
   outsideCard,
   paneCard,
@@ -127,13 +127,8 @@ export class FleetModel {
   applyLog(lines: readonly RoostEvent[], nowMs: number): void {
     this.server = lines.length ? lines[lines.length - 1]!.server : null;
     for (const e of lines) {
-      const recent = nowMs - e.ts * 1000 < DIED_FOR_MS;
       if (e.event === 'closed') {
-        this.closedPanes.add(`${e.server}:${e.pane}`);
-        if (recent && e.from !== null && DIED_FROM.has(e.from) && !(e.server === this.server && this.panes.has(e.pane))) {
-          const key = `died:${e.server}:${e.pane}`;
-          this.died.set(key, { card: diedCard(closedLineCard(key, e.pane, e.ts, e.turn), e.from, e.ts), at: e.ts });
-        }
+        if (this.noteClosed(e) && !(e.server === this.server && this.panes.has(e.pane))) this.keepDied(e, nowMs);
         continue;
       }
       // A line from an older server names some other pane by this `%N`.
@@ -152,20 +147,10 @@ export class FleetModel {
     this.server = e.server;
     const entry = this.panes.get(e.pane);
     if (e.event === 'closed') {
-      const closed = `${e.server}:${e.pane}`;
-      if (this.closedPanes.has(closed)) return { unknownPane: false, newServer: false };
-      this.closedPanes.add(closed);
+      if (!this.noteClosed(e)) return { unknownPane: false, newServer: false };
       this.closedAt.set(e.pane, nowMs);
-      if (entry) {
-        this.panes.delete(e.pane);
-        if (e.from !== null && DIED_FROM.has(e.from)) {
-          const card = this.cardOf(entry, nowMs);
-          this.died.set(card.key, { card: diedCard(card, e.from, e.ts), at: e.ts });
-        }
-      } else if (e.from !== null && DIED_FROM.has(e.from)) {
-        const key = `died:${e.server}:${e.pane}`;
-        this.died.set(key, { card: diedCard(closedLineCard(key, e.pane, e.ts, e.turn), e.from, e.ts), at: e.ts });
-      }
+      this.panes.delete(e.pane);
+      this.keepDied(e, nowMs, entry);
       return { unknownPane: false, newServer: false };
     }
     if (e.event !== 'state' && e.event !== 'blocked_on') return { unknownPane: false, newServer: false };
@@ -181,6 +166,23 @@ export class FleetModel {
     entry.fromEvent = true;
     entry.eventAt = nowMs;
     return { unknownPane: false, newServer: false };
+  }
+
+  private noteClosed(e: RoostEvent): boolean {
+    const closed = `${e.server}:${e.pane}`;
+    if (this.closedPanes.has(closed)) return false;
+    this.closedPanes.add(closed);
+    return true;
+  }
+
+  private keepDied(e: RoostEvent, nowMs: number, entry?: Entry): void {
+    if (nowMs - e.ts * 1000 >= DIED_FOR_MS) return;
+    const reason = diedReason(e.from, e.reason);
+    if (reason === null) return;
+    const base = entry
+      ? this.cardOf(entry, nowMs)
+      : closedLineCard(`died:${e.server}:${e.pane}`, e.pane, e.ts, e.turn);
+    this.died.set(base.key, { card: diedCard(base, reason, e.ts), at: e.ts });
   }
 
   /** Drop died cards older than 24 hours (the 30 s tick). */

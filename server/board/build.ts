@@ -324,23 +324,48 @@ export function paneCard(f: PaneFacts, nowMs: number, home: string, project: str
   };
 }
 
-/** The states a pane can close in that make it a died card (row 1). */
-export const DIED_FROM: ReadonlySet<string> = new Set(['working', 'blocked', 'error']);
+/** Row 1: explain an unexpected close, or return null to remove the card. */
+export function diedReason(from: string | null, reason: string): string | null {
+  if (from !== 'working' && from !== 'blocked' && from !== 'error') return null;
+  let detail: string;
+  switch (reason) {
+    case 'roost close':
+    case 'roost close --force':
+    case 'kill-pane':
+    case 'kill-window':
+    case 'kill-session':
+      return null;
+    case 'exited':
+      // roost does not give an exit status yet (#360). A program can finish
+      // while its badge still says working.
+      if (from === 'working') return null;
+      detail = 'the pane program exited';
+      break;
+    case 'server-gone':
+      detail = 'the roost server stopped';
+      break;
+    case '':
+      detail = 'roost did not report a close reason';
+      break;
+    default:
+      detail = 'roost could not determine the close reason';
+      break;
+  }
+  const state = from === 'error' ? 'in error' : from;
+  return `died: the pane closed while it was ${state} (${detail})`;
+}
 
 /**
- * Row 1: a pane that closed while it was working, blocked or in error. It goes
- * to DONE's last group, not ATTENTION: a pane that is gone cannot be answered,
- * and most such closes are a coordinator closing a helper on purpose, which
- * roost's `closed` line cannot yet tell from a crash (owner, 2026-12-02, #64).
- * The chip stays `failed`, so it still reads as something that went wrong.
+ * A pane that closed unexpectedly goes to DONE's last group with a failed
+ * chip. A pane that is gone cannot be answered (owner, 2026-12-02, #64).
  */
-export function diedCard(base: Card, from: string, at: number): Card {
+export function diedCard(base: Card, reason: string, at: number): Card {
   return {
     ...base,
     column: 'done',
     group: 'ended',
     chip: 'failed',
-    reason: `died: the pane closed while it was ${from}`,
+    reason,
     since: at,
   };
 }
