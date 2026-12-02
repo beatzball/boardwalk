@@ -34,10 +34,10 @@ import {
 } from '../fleet/index.js';
 import { readsTranscript, summariseTranscript, type TranscriptHarness, type TranscriptSummary } from '../transcript/index.js';
 import { lastChars, questionLine, REPLY_CHARS } from '../transcript/text.js';
-import { harnessOf, type PaneFacts, type RoostReply } from './build.js';
+import { harnessOf, paneKey, type PaneFacts, type RoostReply } from './build.js';
 import { FleetModel } from './model.js';
 import { gitProject, ProjectNames } from './project.js';
-import { MemorySource, type BoardChange, type BoardSnapshot, type CardSource, type Viewer } from './source.js';
+import { MemorySource, type BoardChange, type BoardSnapshot, type CardSource, type CardTarget, type Viewer } from './source.js';
 
 /** A `status` read at least this often while the event log is followed (section 9). */
 export const STATUS_EVERY_MS = 10_000;
@@ -55,6 +55,27 @@ export const TICK_MS = 30_000;
 export const RESTART_AFTER_MS = 30_000;
 const TRANSCRIPTS_AT_ONCE = 8;
 const REPLIES_AT_ONCE = 4;
+/** A closed pane's conversation stays openable this long, as a died card stays (row 1). */
+export const CLOSED_FOR_MS = 24 * 60 * 60 * 1000;
+/** And at most this many closed panes are remembered, the oldest dropped first. */
+export const CLOSED_KEPT = 500;
+
+/** What the card detail needs of a pane, kept from the last time the board sent its card. */
+interface Kept {
+  card: Card;
+  /** The pane's `%N`. */
+  paneId: string;
+  roostId: string | null;
+  /**
+   * The model it was seen in, and the tmux server's boot key: a `%N` names
+   * this pane only on that server. The model is new each time the board
+   * builds it again (a new server, roost restarting); the boot key can be
+   * unknown until the first event line.
+   */
+  model: FleetModel;
+  server: string | null;
+  transcript: CardTarget['transcript'];
+}
 
 export interface FleetSourceDeps {
   reader: FleetReader;
@@ -111,6 +132,16 @@ export class FleetSource implements CardSource {
   /** The finished turn each pane's recorded reply was read for. */
   private replyFor = new Map<string, string>();
 
+  /** Each open pane's card and conversation, by card key, as last sent. */
+  private openTargets = new Map<string, Kept>();
+  /**
+   * Panes that left the model while this server ran, by card key, so a
+   * closed session still opens (issue #8). Memory only: the store holds no
+   * conversation (AGENTS.md section 8), and after a restart a died card
+   * still opens from the event log, with roost's kept replies.
+   */
+  private closedTargets = new Map<string, Kept & { closedAt: number }>();
+
   constructor(private readonly deps: FleetSourceDeps) {
     this.projects = new ProjectNames(deps.project, () => this.publish());
     this.model = this.newModel();
@@ -127,6 +158,90 @@ export class FleetSource implements CardSource {
 
   subscribe(viewer: Viewer, listener: (change: BoardChange) => void): () => void {
     return this.store.subscribe(viewer, listener);
+  }
+
+  /**
+   * Where a card's conversation is (issue #8). In order: an open pane; a
+   * `tmp:<%N>` key whose pane has its stable ID now; a pane that closed while
+   * this server ran; a card the board still shows with no pane behind it (a
+   * died card from the event log, a session outside roost).
+   */
+  target(key: string): CardTarget | null {
+    const open = this.openTargets.get(key);
+    if (open) return { card: this.store.get(key) ?? open.card, open: true, replyPane: open.roostId ?? open.paneId, transcript: open.transcript };
+    if (key.startsWith('tmp:')) {
+      const id = key.slice(4);
+      for (const t of this.openTargets.values()) {
+        if (t.paneId === id) return this.target(paneKey({ roostId: t.roostId, id: t.paneId }));
+      }
+    }
+    // A closed pane's replies are read by its `%N`, and only on the tmux
+    // server it ran on: after a restart the same `%N` can be another pane,
+    // and its reply is not this card's. Its transcript is still its own.
+    const closed = this.closedTargets.get(key);
+    if (closed) {
+      return {
+        // A died card keeps the key its pane had, and the model updates it
+        // (its reason, its age): the newest card wins over the one kept.
+        card: this.store.get(key) ?? closed.card,
+        open: false,
+        replyPane: this.sameServer(closed) ? closed.paneId : null,
+        transcript: closed.transcript,
+      };
+    }
+    const card = this.store.get(key);
+    if (!card) return null;
+    // A died card the event log gave, keyed `died:<server>:<%N>`.
+    const died = /^died:(.+):(%\d+)$/.exec(key);
+    if (card.origin === 'roost' && died) {
+      return { card, open: false, replyPane: died[1] === this.model.server ? died[2]! : null, transcript: null };
+    }
+    return { card, open: card.origin === 'roost', replyPane: null, transcript: null };
+  }
+
+  /** Is the tmux server a closed pane ran on still the one roost runs? */
+  private sameServer(t: Kept): boolean {
+    return t.model === this.model || (t.server !== null && t.server === this.model.server);
+  }
+
+  /**
+   * Remember where each open pane's conversation is, and keep a pane that
+   * left as closed. Called each time cards go out.
+   */
+  private noteTargets(cards: readonly Card[]): void {
+    const now = this.deps.now();
+    const byKey = new Map(cards.map((c) => [c.key, c]));
+    const next = new Map<string, Kept>();
+    for (const f of this.model.facts()) {
+      const key = paneKey(f.pane);
+      const card = byKey.get(key);
+      if (!card) continue;
+      const harness = harnessOf(f.pane);
+      next.set(key, {
+        card,
+        paneId: f.pane.id,
+        roostId: f.pane.roostId,
+        model: this.model,
+        server: this.model.server,
+        transcript: readsTranscript(harness) && f.pane.transcript ? { path: f.pane.transcript, harness } : null,
+      });
+    }
+    const openIds = new Set([...next.values()].map((t) => t.paneId));
+    for (const [key, t] of this.openTargets) {
+      if (next.has(key)) continue;
+      // A `tmp:<%N>` card whose pane got its stable ID: the pane is still open.
+      if (key.startsWith('tmp:') && openIds.has(t.paneId)) continue;
+      this.closedTargets.delete(key);
+      // Closed in this model: the line that closed it named its server.
+      const server = t.model === this.model ? this.model.server : t.server;
+      this.closedTargets.set(key, { ...t, server, closedAt: now });
+    }
+    for (const key of next.keys()) this.closedTargets.delete(key);
+    this.openTargets = next;
+    for (const [key, t] of this.closedTargets) {
+      if (now - t.closedAt < CLOSED_FOR_MS && this.closedTargets.size <= CLOSED_KEPT) break;
+      this.closedTargets.delete(key);
+    }
   }
 
   start(): void {
@@ -486,6 +601,7 @@ export class FleetSource implements CardSource {
     this.sentWarnings = JSON.stringify(warnings);
     this.building = false;
     this.store.reset(cards, warnings);
+    this.noteTargets(cards);
     this.markReady();
   }
 
@@ -506,6 +622,7 @@ export class FleetSource implements CardSource {
       this.sent.delete(key);
       this.store.remove(key);
     }
+    this.noteTargets(cards);
     const warnings = this.warnings();
     const json = JSON.stringify(warnings);
     if (json !== this.sentWarnings) {

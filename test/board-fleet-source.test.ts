@@ -5,7 +5,14 @@
  * a real roost is test/integration/board-source.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FleetSource, STATUS_DOWN_MS, STATUS_EVERY_MS, STATUS_LOG_OFF_MS, usableReply } from '../server/board/fleet-source.js';
+import {
+  CLOSED_FOR_MS,
+  FleetSource,
+  STATUS_DOWN_MS,
+  STATUS_EVERY_MS,
+  STATUS_LOG_OFF_MS,
+  usableReply,
+} from '../server/board/fleet-source.js';
 import type { BoardChange } from '../server/board/source.js';
 import type {
   EventLog,
@@ -317,5 +324,104 @@ describe("roost's recorded reply, for a harness whose transcript the board does 
     const r = usableReply(reply({ text: 'I fixed it.\n\nShall I push?\n\n- yes\n- no' }), 1);
     expect(r?.question).toBe('Shall I push?');
     expect(usableReply(reply({ text: 'Shall I push?', final: false }), 1)?.question).toBeNull();
+  });
+});
+
+describe('where a card\'s conversation is (issue #8)', () => {
+  const DOCS = 'p-ya1-z1f-w';
+  const API = 'p-0t0-ga4-c';
+
+  it('an open pane: its transcript, and its stable ID for roost read', async () => {
+    reader.answers = [snapshot([recordedPane('%1'), recordedPane('%3')])];
+    const s = started();
+    await s.ready();
+    const t = s.target(DOCS);
+    expect(t).toMatchObject({
+      open: true,
+      replyPane: DOCS,
+      transcript: { harness: 'claude', path: recordedPane('%3').transcript },
+    });
+    expect(t?.card.key).toBe(DOCS);
+    expect(s.target('p-zzz-zzz-z')).toBeNull();
+  });
+
+  it('a pane with no transcript the board reads has none', async () => {
+    reader.answers = [snapshot([recordedPane('%3', { harness: 'opencode', command: 'opencode' })])];
+    const s = started();
+    await s.ready();
+    expect(s.target(DOCS)).toMatchObject({ open: true, transcript: null });
+  });
+
+  it('a tmp key finds its pane after the pane gets its stable ID', async () => {
+    reader.answers = [snapshot([recordedPane('%3', { roostId: null })]), snapshot([recordedPane('%3')])];
+    const s = started();
+    await s.ready();
+    expect(s.target('tmp:%3')).toMatchObject({ open: true, replyPane: '%3' });
+    await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS + 100);
+    expect(s.snapshot({ session: null }).cards.map((c) => c.key)).toEqual([DOCS]);
+    expect(s.target('tmp:%3')).toMatchObject({ open: true, replyPane: DOCS, card: { key: DOCS } });
+  });
+
+  it('a pane that closed still opens for a day, read by its %N', async () => {
+    reader.answers = [snapshot([recordedPane('%1'), recordedPane('%3')])];
+    const s = started();
+    await s.ready();
+    reader.answers = [snapshot([recordedPane('%1')])];
+    reader.follow.onLine(event({ pane: '%3', event: 'closed', from: 'done', ts: Date.now() / 1000 }));
+    expect(s.snapshot({ session: null }).cards.map((c) => c.key)).toEqual([API]);
+    expect(s.target(DOCS)).toMatchObject({
+      open: false,
+      replyPane: '%3',
+      transcript: { harness: 'claude', path: recordedPane('%3').transcript },
+      card: { key: DOCS },
+    });
+    vi.setSystemTime(Date.now() + CLOSED_FOR_MS + 1000);
+    reader.follow.onLine(event({ pane: '%1', from: 'working', to: 'done', ts: Date.now() / 1000 }));
+    expect(s.target(DOCS)).toBeNull();
+  });
+
+  it('a pane that died is its died card, with its transcript', async () => {
+    reader.answers = [snapshot([recordedPane('%1'), recordedPane('%3')])];
+    const s = started();
+    await s.ready();
+    reader.answers = [snapshot([recordedPane('%3')])];
+    reader.follow.onLine(event({ pane: '%1', event: 'closed', from: 'working', ts: Date.now() / 1000 }));
+    expect(s.target(API)).toMatchObject({
+      open: false,
+      replyPane: '%1',
+      transcript: { harness: 'claude', path: recordedPane('%1').transcript },
+      card: { key: API, chip: 'failed' },
+    });
+  });
+
+  it('after a tmux server restart, a closed pane\'s %N is not read: it may be another pane now', async () => {
+    reader.answers = [snapshot([recordedPane('%1'), recordedPane('%3')])];
+    const s = started();
+    await s.ready();
+    reader.follow.onLine(event({ pane: '%1', from: 'done', to: 'working', ts: Date.now() / 1000 }));
+    reader.answers = [snapshot([recordedPane('%1')])];
+    reader.follow.onLine(event({ pane: '%3', event: 'closed', from: 'done', ts: Date.now() / 1000 }));
+    expect(s.target(DOCS)).toMatchObject({ open: false, replyPane: '%3' });
+    // A line from a new server: the board builds its model again.
+    reader.log = { ok: true, lines: [event({ pane: '%1', to: 'done', server: '1796199999-1' })], cursor: 'c-9', skipped: 0, warnings: [] };
+    reader.follow.onLine(event({ pane: '%1', to: 'working', server: '1796199999-1' }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(s.target(DOCS)).toMatchObject({ open: false, replyPane: null, transcript: { harness: 'claude' } });
+  });
+
+  it('a died card from the event log alone is read by the %N in its key', async () => {
+    reader.answers = [snapshot([recordedPane('%3')])];
+    reader.log = {
+      ok: true,
+      lines: [event({ pane: '%9', event: 'closed', from: 'working', ts: Date.now() / 1000 - 60 })],
+      cursor: 'c',
+      skipped: 0,
+      warnings: [],
+    };
+    const s = started();
+    await s.ready();
+    const died = s.snapshot({ session: null }).cards.find((c) => c.key.startsWith('died:'));
+    expect(died).toBeDefined();
+    expect(s.target(died!.key)).toMatchObject({ open: false, replyPane: '%9', transcript: null });
   });
 });
