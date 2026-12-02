@@ -132,6 +132,12 @@ test('a pane that closes while working shows in DONE under "Ended unexpectedly",
   const page = await openOn(browser, board);
   await page.goto(board.url);
   await expectShown(cardIn(page, 'Working', 'ending-agent'));
+  // How many agents the board counts now, ending-agent among them. The
+  // checks below compare with this, so they hold however many agents the
+  // tests before this one made.
+  const summary = page.locator('bw-board p.summary');
+  const agents = Number(/^(\d+) agents?,/.exec(((await summary.textContent()) ?? '').trim())?.[1]);
+  expect(agents, 'the summary names a count of agents').toBeGreaterThan(0);
 
   // The agent exits and its pane closes while it works: roost writes a
   // `closed` line from `working` (row 1 of the truth table).
@@ -142,8 +148,13 @@ test('a pane that closes while working shows in DONE under "Ended unexpectedly",
   );
   await expect(cardIn(page, 'Attention', 'ending-agent')).toHaveCount(0);
   await expect(cardIn(page, 'Working', 'ending-agent')).toHaveCount(0);
-  // Four agents, and only the blocked one needs you: the ended card is not counted.
-  await expect(page.locator('bw-board p.summary')).toHaveText('4 agents, 1 needs you');
+  // One died card for the pane, not two: a second `closed` line for it once
+  // made another, with no name (#78).
+  const ended = column(page, 'Done').getByRole('group', { name: 'Ended unexpectedly', exact: true, includeHidden: true });
+  await expect(ended.getByRole('article', { includeHidden: true })).toHaveCount(1);
+  // The same number of agents as before the close, and only the blocked one
+  // needs you: the ended card is still an agent, once, but it needs no one.
+  await expect(summary).toHaveText(`${agents} agents, 1 needs you`);
 
   // Planted control, must fail the check: a card that is on screen, but in
   // another column, is not found in the group. So the check above looked

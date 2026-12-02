@@ -517,7 +517,10 @@ updates it in place.
   fills it. A new dialog is never shown as answered.
 - `from` is `blocked` and `to` is not: the stored `dialog` is cleared.
 - `to` is not `working`: the stored held value is cleared.
-- `event` is `closed`: row 1, or the card is removed.
+- `event` is `closed`: row 1, or the card is removed. A second `closed`
+  line for a pane already closed (same boot key, same `%N`) changes nothing:
+  tmux gives no `%N` to a second pane while its server runs. Seen once in
+  CI (#78), where it made a second died card with no name.
 - A `status` read that started before an event line for a pane arrived does
   not overwrite that pane's `state` and `since`: the event is newer.
 
