@@ -29,3 +29,18 @@ the conventions the code will follow.
   error page. It only reads.
 - The question test now counts a reply that asks its question and then
   lists the answers, or adds a note in brackets (#28).
+- **The extension now asks for access to your agents.** Its manifest declares
+  `"needs": ["fleet"]`, because the board reads every pane. That is more
+  authority than before, when it asked for none: `roost ext update` shows the
+  change on its own line and asks again (#9).
+- `roost board` starts the board in the terminal you run it from, and prints
+  its address and the one-time link. A second `roost board` refuses and says
+  where the first one is. `roost board status` says whether it is running, its
+  address and its version. An installed board is built once with
+  `roost board setup` (it needs npm and the network), and again after each
+  `roost ext update`. Setup builds the commit roost pinned in its lockfile,
+  never whatever the clone's HEAD names. The port is `BOARDWALK_PORT`, else
+  the last one used, else 7420. The store, the pid and port files and the
+  build live in roost's state directory for the extension, or `data/` in a
+  checkout, never in the installed copy, so `roost ext verify` still matches
+  after a run (#9).

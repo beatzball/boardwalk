@@ -1,13 +1,228 @@
 #!/usr/bin/env bash
-# roost board: starts boardwalk, the board. Not built yet.
+# roost board: start boardwalk, the board, in this terminal.
 #
-# This file exists so that `roost ext install beatzball/boardwalk` succeeds
-# today, with the manifest's one declared command behind it, and so the
-# extension's shape is fixed before its code arrives. It asks for no
-# authority: the manifest declares no `needs`, and when the board needs the
-# fleet that change is shown to the user on `roost ext update`.
+#   roost board          start it here; Ctrl-C stops it
+#   roost board status   is it running, at which address, which version
+#   roost board setup    build it (an installed board, once after each
+#                        install or update; it needs npm and the network)
+#
+# roost runs this as an extension (`roost ext install`), with ROOST_EXT_DIR
+# and ROOST_EXT_STATE set. It also runs from a checkout as bin/roost-board.
+#
+# Where things are, and why:
+#
+# - State is under ROOST_EXT_STATE, or data/ in a checkout: the store
+#   (board.db, which the server opens), board.pid, board.port and, for an
+#   installed board, the build. Never under ROOST_EXT_DIR: `roost ext verify`
+#   hashes every file there, ignored ones included (`git add --force`), so a
+#   build or a node_modules in the install would read as tampering.
+# - So an installed board is built by `setup`, from a copy of the pinned
+#   commit, and only the built server is kept: dist/server/ is whole on its
+#   own (Nitro copies the modules it needs into it). A checkout uses its own
+#   `npm run build`, beside this file.
+# - "The pinned commit" is the one in roost's lockfile, never the clone's
+#   HEAD. A git command in the clone can move HEAD without changing a file
+#   that `roost ext verify` hashes (it leaves .git out), and setup runs the
+#   build scripts of whatever commit it copies, so HEAD would let code the
+#   user never agreed to run.
+# - The server is exec'd, so this process becomes it: the pid in board.pid is
+#   the server's, Ctrl-C reaches it, and what it prints (the one-time link
+#   among it) goes to this terminal. Nothing writes the link to a file: the
+#   store keeps only its hash, so a copy of the state directory opens nothing.
+# - No supervisor: no restart on a crash, no health probe, no log file. Those
+#   come with remote access (plan, Phase 4).
 set -euo pipefail
 
-echo "boardwalk: the board is not built yet." >&2
-echo "  The plan is docs/airig/plans/ in https://github.com/beatzball/boardwalk" >&2
-exit 1
+# The pid and port files, the build copy: this user's only.
+umask 077
+
+DEFAULT_PORT=7420
+
+here="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -n "${ROOST_EXT_DIR:-}" ]; then
+  installed=1
+  state="${ROOST_EXT_STATE:?roost sets ROOST_EXT_STATE for an extension}"
+  server="$state/server/server/index.mjs"
+  # roost's lockfile, where roost's own docs put it (extensions.md, "Where
+  # the files go"), with the same XDG rule roost uses.
+  ext_lock="${XDG_STATE_HOME:-$HOME/.local/state}/roost/ext.lock"
+else
+  installed=0
+  state="${ROOST_EXT_STATE:-$here/data}"
+  server="$here/dist/server/server/index.mjs"
+fi
+pid_file="$state/board.pid"
+port_file="$state/board.port"
+# The commit an installed board's build was made from, written by setup.
+built_from="$state/server/COMMIT"
+# The manifest's name: the key of this extension's entry in roost's lockfile.
+EXT_NAME=boardwalk
+
+die() {
+  echo "boardwalk: $*" >&2
+  exit 1
+}
+
+usage() {
+  echo "usage: roost board [status|setup]" >&2
+  exit 2
+}
+
+# Sets `node` to a Node 24 or later: BOARDWALK_NODE, else the one on PATH.
+find_node() {
+  local major
+  node="${BOARDWALK_NODE:-$(command -v node || true)}"
+  [ -n "$node" ] || die "Node 24 or later is needed, and there is no node on PATH. Install it, or set BOARDWALK_NODE."
+  major="$("$node" -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)"
+  case "$major" in
+    '' | *[!0-9]*) die "$node did not run. Set BOARDWALK_NODE to a Node 24 or later." ;;
+  esac
+  [ "$major" -ge 24 ] || die "Node 24 or later is needed, and $node is Node $major. Install Node 24, or set BOARDWALK_NODE to one."
+}
+
+# Prints the commit roost pinned this extension to, from its lockfile, or
+# fails. Read with Node, which the board needs anyway: `roost ext info` prints
+# the same commit, but as text for people, and needs python3 or jq.
+pinned_commit() {
+  "$node" -e '
+    const [lock, name] = process.argv.slice(1);
+    const c = JSON.parse(require("node:fs").readFileSync(lock, "utf8"))?.[name]?.commit;
+    if (typeof c !== "string" || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c)) process.exit(1);
+    console.log(c);
+  ' "$ext_lock" "$EXT_NAME" 2>/dev/null
+}
+
+# Prints the pid of the board this state directory started, if it still runs.
+# board.pid holds the pid and the server's path, so a pid the system has
+# since given to another program (after a reboot, say) is not taken for it.
+running_pid() {
+  local pid path cmd
+  [ -f "$pid_file" ] || return 1
+  { read -r pid && read -r path; } < "$pid_file" || return 1
+  case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmd="$(ps -ww -p "$pid" -o command= 2>/dev/null)" || return 1
+  case "$cmd" in *"$path"*) echo "$pid" ;; *) return 1 ;; esac
+}
+
+saved_port() {
+  local p=""
+  [ -f "$port_file" ] && p="$(head -n 1 "$port_file")"
+  echo "$p"
+}
+
+# The version this board reports: VERSION once there is one, and the commit.
+version() {
+  local v=unreleased c
+  [ -f "$here/VERSION" ] && v="$(head -n 1 "$here/VERSION")"
+  if [ "$installed" = 1 ]; then
+    c="$(head -n 1 "$built_from" 2>/dev/null || true)"
+  else
+    c="$(git -C "$here" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  echo "$v${c:+, commit ${c:0:7}}"
+}
+
+start() {
+  local pid port want have
+  find_node
+  if [ "$installed" = 1 ]; then
+    [ -f "$server" ] || die "the board is not built yet. Run: roost board setup"
+    # After `roost ext update` the build is the old commit's until setup runs.
+    want="$(pinned_commit)" || die "roost's lockfile ($ext_lock) has no pinned commit for $EXT_NAME. Install it again: roost ext install beatzball/boardwalk"
+    have="$(head -n 1 "$built_from" 2>/dev/null || true)"
+    [ "$want" = "$have" ] || die "the build is not of the pinned commit (${want:0:7}). Run: roost board setup"
+  else
+    [ -f "$server" ] || die "there is no build in $here/dist/server. Run: npm ci && npm run build"
+  fi
+
+  mkdir -p "$state"
+  if pid="$(running_pid)"; then
+    die "the board is already running at http://127.0.0.1:$(saved_port)/ (pid $pid)."
+  fi
+
+  port="${BOARDWALK_PORT:-$(saved_port)}"
+  port="${port:-$DEFAULT_PORT}"
+  case "$port" in
+    '' | *[!0-9]* | 0*) die "the port must be a number from 1 to 65535, not '$port' (BOARDWALK_PORT, or $port_file)." ;;
+  esac
+  [ "$port" -le 65535 ] || die "the port must be a number from 1 to 65535, not '$port' (BOARDWALK_PORT, or $port_file)."
+  # Something already answers there: say so, rather than leave Node to fail
+  # after the link is printed.
+  if (: < "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    die "something else is listening on 127.0.0.1:$port. Set BOARDWALK_PORT to a free port."
+  fi
+
+  # The old file names no board (running_pid said so). noclobber makes the
+  # new one exclusive: of two boards started at once, one gets it.
+  rm -f "$pid_file"
+  ( set -o noclobber; printf '%s\n%s\n' "$$" "$server" > "$pid_file" ) 2>/dev/null ||
+    die "another board started just now. See: roost board status"
+  printf '%s\n' "$port" > "$port_file"
+
+  echo "boardwalk: starting at http://127.0.0.1:$port/ (pid $$). Ctrl-C stops it."
+  # The server refuses any host but 127.0.0.1 (server/plugins/loopback-only.ts)
+  # and listens on a Unix socket instead of the port if NITRO_UNIX_SOCKET is set.
+  export NITRO_HOST=127.0.0.1 NITRO_PORT="$port" ROOST_EXT_STATE="$state"
+  unset NITRO_UNIX_SOCKET
+  exec "$node" "$server"
+}
+
+status() {
+  local pid
+  if pid="$(running_pid)"; then
+    echo "boardwalk is running at http://127.0.0.1:$(saved_port)/ (pid $pid)"
+    echo "version: $(version)"
+    return 0
+  fi
+  echo "boardwalk is not running"
+  echo "version: $(version)"
+  return 3
+}
+
+setup() {
+  local pid commit
+  find_node
+  # npm and the build's own scripts run the Node that was found.
+  PATH="$(dirname "$node"):$PATH"
+  command -v npm > /dev/null || die "npm is needed to build the board. It comes with Node."
+  if [ "$installed" = 0 ]; then
+    cd "$here"
+    npm ci --no-audit --no-fund
+    exec npm run build
+  fi
+
+  mkdir -p "$state"
+  if pid="$(running_pid)"; then
+    die "the board is running (pid $pid). Stop it, then run: roost board setup"
+  fi
+  commit="$(pinned_commit)" || die "roost's lockfile ($ext_lock) has no pinned commit for $EXT_NAME. Install it again: roost ext install beatzball/boardwalk"
+  # Replacement refs (refs/replace/) would let the clone answer for that
+  # commit with another object; git ignores them with this set.
+  export GIT_NO_REPLACE_OBJECTS=1
+  [ "$(git -C "$ROOST_EXT_DIR" rev-parse --verify --quiet "$commit^{commit}")" = "$commit" ] ||
+    die "the clone in $ROOST_EXT_DIR does not hold the pinned commit ${commit:0:7}. Install it again: roost ext install beatzball/boardwalk"
+  # Global, not local: the trap reads it after setup has returned.
+  work="$(mktemp -d "$state/setup.XXXXXX")"
+  trap 'rm -rf "$work"' EXIT
+  # Ctrl-C in the middle of npm still removes the copy and its node_modules.
+  trap 'exit 130' INT TERM
+  echo "boardwalk: building ${commit:0:7} in $work"
+  # The pinned commit itself, by its full id, without the clone's .git.
+  git -C "$ROOST_EXT_DIR" archive --format=tar "$commit" | tar -x -C "$work" ||
+    die "could not copy the installed commit into $work"
+  (cd "$work" && npm ci --no-audit --no-fund && npm run build) || die "the build failed; its output is above."
+  [ -f "$work/dist/server/server/index.mjs" ] || die "the build made no server in dist/server."
+  printf '%s\n' "$commit" > "$work/dist/server/COMMIT"
+  rm -rf "$state/server"
+  mv "$work/dist/server" "$state/server"
+  echo "boardwalk: built ${commit:0:7}. Start it with: roost board"
+}
+
+case "${1:-}" in
+  '') [ "$#" -le 1 ] || usage; start ;;
+  status) [ "$#" -eq 1 ] || usage; status ;;
+  setup) [ "$#" -eq 1 ] || usage; setup ;;
+  -h | --help | help) echo "usage: roost board [status|setup]"; exit 0 ;;
+  *) usage ;;
+esac
