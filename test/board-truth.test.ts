@@ -25,6 +25,7 @@ let apiError: TranscriptSummary;
 let over: TranscriptSummary;
 let running: TranscriptSummary;
 let question: TranscriptSummary;
+let peck: TranscriptSummary;
 
 beforeAll(async () => {
   interrupted = await summaryOf('claude-turn-interrupted.jsonl', RECENT + 60);
@@ -32,6 +33,7 @@ beforeAll(async () => {
   over = await summaryOf('claude-turn-done.jsonl', RECENT);
   running = await summaryOf('claude-turn-running.jsonl', RECENT);
   question = await summaryOf('claude-turn-question.jsonl', RECENT);
+  peck = await summaryOf('claude-turn-peck.jsonl', RECENT);
 });
 
 describe('the fixture transcripts say what the rows need', () => {
@@ -44,6 +46,8 @@ describe('the fixture transcripts say what the rows need', () => {
       'over',
     ]);
     expect(question.question).toBe('Should I open a pull request?');
+    expect(peck.turn).toBe('over');
+    expect(peck.question).toBe('**Q1 · How many retries**');
   });
 });
 
@@ -165,6 +169,15 @@ describe('the truth table (card spec, section 7), read from the top', () => {
     // From roost's recorded reply, for a harness whose transcript the board does not read.
     const roostReply = { text: 'Done. Merge it?', at: RECENT, final: true, question: 'Done. Merge it?' };
     expect(at(facts({ state: 'done', harness: 'opencode', transcript: null }, { since: RECENT, roostReply })).row).toBe(11);
+  });
+
+  it('row 11: done, and the reply is a peck, is WAITING with its first question (#73)', () => {
+    expect(at(facts({ state: 'done' }, { since: RECENT, summary: peck }))).toMatchObject({
+      row: 11,
+      column: 'waiting',
+      chip: 'waiting',
+      reason: '**Q1 · How many retries**',
+    });
   });
 
   it('row 12: done under 30 minutes ago is DONE, in the Done group while review state is unknown', () => {

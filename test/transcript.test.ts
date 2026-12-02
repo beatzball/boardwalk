@@ -11,6 +11,7 @@ import {
   claudeSubagents,
   contextWindow,
   endsOnQuestion,
+  PECK_CLOSING_LINE,
   questionLine,
   readsTranscript,
   summariseClaude,
@@ -471,6 +472,89 @@ describe('the question test (card spec, section 7; changed 2026-12-02, #28)', ()
     ];
     const t = performance.now();
     for (const [text, expected] of cases) expect(endsOnQuestion(text), text.slice(0, 20)).toBe(expected);
+    expect(performance.now() - t).toBeLessThan(100);
+  });
+});
+
+describe('the peck rule of the question test (card spec, section 7; #73)', () => {
+  // Written by hand in the peck skill's format: questions, the assumptions, the closing line.
+  const peck = [
+    'The plan is ready. Two things change what I build.',
+    '',
+    '**Q1 · Where the cache lives**',
+    'It can live in memory or on disk. Memory is lost on a restart.',
+    '*Recommend:* on disk, so a restart keeps it.',
+    '',
+    '**Q2 · Should old entries expire?**',
+    'A day is enough for every case I found.',
+    '*Recommend:* yes, after a day.',
+    '',
+    '**Assuming, unless you say otherwise:**',
+    '- the cache is per user',
+    '',
+    PECK_CLOSING_LINE,
+  ].join('\n');
+
+  it('a reply that ends on the closing line is WAITING, though no line ends with "?"', () => {
+    expect(endsOnQuestion(peck)).toBe(true);
+    expect(endsOnQuestion(`${peck}\n\n  \n`)).toBe(true);
+    expect(endsOnQuestion(`${peck}   `)).toBe(true);
+  });
+
+  it('shows the first question of the peck, the **Q1 line', () => {
+    expect(questionLine(peck)).toBe('**Q1 · Where the cache lives**');
+  });
+
+  it('shows the **Q1 line nearest the closing line, not an earlier one or a Q10', () => {
+    const two = ['**Q1 · an earlier round**', '', 'Thanks. Round two:', '', '**Q1 · Which port?**', PECK_CLOSING_LINE].join('\n');
+    expect(questionLine(two)).toBe('**Q1 · Which port?**');
+    const ten = ['**Q1 · First**', '**Q10 · Tenth**', PECK_CLOSING_LINE].join('\n');
+    expect(questionLine(ten)).toBe('**Q1 · First**');
+    expect(questionLine(`  **Q1**\n${PECK_CLOSING_LINE}`)).toBe('**Q1**');
+  });
+
+  it('shows the closing line when the questions are not in this reply', () => {
+    expect(questionLine(`The questions are in my last message.\n\n${PECK_CLOSING_LINE}`)).toBe(PECK_CLOSING_LINE);
+    expect(questionLine(`> ${PECK_CLOSING_LINE}`)).toBe(PECK_CLOSING_LINE);
+  });
+
+  it('takes the closing line as the skill quotes it, with one ">"', () => {
+    expect(endsOnQuestion(`**Q1 · Pick one**\n\n> ${PECK_CLOSING_LINE}`)).toBe(true);
+    expect(endsOnQuestion(`**Q1 · Pick one**\n\n>${PECK_CLOSING_LINE}`)).toBe(true);
+    expect(questionLine(`**Q1 · Pick one**\n\n> ${PECK_CLOSING_LINE}`)).toBe('**Q1 · Pick one**');
+  });
+
+  it.each([
+    // Another wording is not the fixed line.
+    ['reworded', '**Q1 · Pick one**\n\nReply `defaults` to take my recommendations.'],
+    ['without the backticks', '**Q1 · Pick one**\n\nReply defaults to take every recommendation, or answer only the ones you want to change.'],
+    ['cut short', '**Q1 · Pick one**\n\nReply `defaults` to take every recommendation, or answer only the ones you'],
+    ['with more after it on the line', `**Q1 · Pick one**\n\n${PECK_CLOSING_LINE} Then I build it.`],
+    ['in italics', `**Q1 · Pick one**\n\n*${PECK_CLOSING_LINE}*`],
+    ['quoted twice', `**Q1 · Pick one**\n\n> > ${PECK_CLOSING_LINE}`],
+    ['as a list item', `**Q1 · Pick one**\n\n- ${PECK_CLOSING_LINE}`],
+    // The closing line, then a sentence after it: the last line is the sentence.
+    ['followed by a line', `**Q1 · Pick one**\n\n${PECK_CLOSING_LINE}\n\nI am off to lunch.`],
+  ])('%s is not a peck', (_, text) => {
+    expect(endsOnQuestion(text)).toBe(false);
+  });
+
+  it('the question mark rule still applies to a reply that is no peck', () => {
+    expect(questionLine(`${PECK_CLOSING_LINE}\n\nShall I merge it?`)).toBe('Shall I merge it?');
+  });
+
+  it('takes linear time on a long run of spaces, quote marks or lines with no **Q1', () => {
+    const run = 250_000;
+    const cases: [string, string | null][] = [
+      [`${' '.repeat(run)}${PECK_CLOSING_LINE}${' '.repeat(run)}`, PECK_CLOSING_LINE],
+      [`${'>'.repeat(run)} ${PECK_CLOSING_LINE}`, null],
+      [`${'**Q\n'.repeat(run / 4)}${PECK_CLOSING_LINE}`, PECK_CLOSING_LINE],
+      [`${'**Q11\n'.repeat(run / 6)}${PECK_CLOSING_LINE}`, PECK_CLOSING_LINE],
+      [`**Q1 · first\n${'x\n'.repeat(run / 2)}${PECK_CLOSING_LINE}`, '**Q1 · first'],
+      [`${`${PECK_CLOSING_LINE}\n`.repeat(run / 90)}Done.`, null],
+    ];
+    const t = performance.now();
+    for (const [text, expected] of cases) expect(questionLine(text), text.slice(0, 20)).toBe(expected);
     expect(performance.now() - t).toBeLessThan(100);
   });
 });

@@ -3,9 +3,10 @@
  * three fake agents, working, blocked and done, each visible in its column;
  * a state change on screen without a reload, within a second (card spec,
  * section 9, "Targets"); a pane that closes while it works, in DONE under
- * "Ended unexpectedly" (#64); a planted control that hides the columns and must
- * fail the check; and, with roost not running or not named, the page draws
- * the board with the warning, not an error page.
+ * "Ended unexpectedly" (#64); a reply that is a peck, in WAITING (#73); a
+ * planted control that hides the columns and must fail the check; and, with
+ * roost not running or not named, the page draws the board with the warning,
+ * not an error page.
  *
  * This file starts its own roost server and boards, so the agents it makes
  * never show on another file's board. The board gets a stand-in `claude` that
@@ -153,6 +154,38 @@ test('a pane that closes while working shows in DONE under "Ended unexpectedly",
     (err: Error) => err,
   );
   expect(failure, 'the check found a card outside the "Ended unexpectedly" group').not.toBeNull();
+  await page.context().close();
+});
+
+test('an agent whose reply is a peck shows in WAITING, with its first question (#73)', async ({ browser }) => {
+  // Two Claude Code agents end a turn on the same peck, written by hand
+  // (test/fixtures/transcripts). Only the first keeps the peck skill's
+  // closing line; the second rewords it, so it is DONE.
+  const pecking = await server.spawnAgent({ name: 'peck-agent' });
+  const reworded = await server.spawnAgent({ name: 'reworded-agent' });
+  for (const [agent, fixture] of [
+    [pecking, 'claude-turn-peck.jsonl'],
+    [reworded, 'claude-turn-peck-reworded.jsonl'],
+  ] as const) {
+    await agent.working();
+    await agent.transcriptAppend(fixture);
+    await agent.done();
+  }
+  const page = await openOn(browser, board);
+  await page.goto(board.url);
+  await expectShown(cardIn(page, 'Waiting', 'peck-agent'));
+  await expectShown(cardIn(page, 'Waiting', 'peck-agent').getByText('**Q1 · How many retries**', { exact: true }));
+  await expect(cardIn(page, 'Done', 'peck-agent')).toHaveCount(0);
+
+  // Planted control, must fail the check: the reworded peck is on screen,
+  // in DONE, so the check above found WAITING from the closing line and
+  // looked inside that column, not anywhere on the page.
+  await expectShown(cardIn(page, 'Done', 'reworded-agent'));
+  const failure = await expectShown(cardIn(page, 'Waiting', 'reworded-agent'), { timeout: 2_000 }).then(
+    () => null,
+    (err: Error) => err,
+  );
+  expect(failure, 'the check found a card that is not in WAITING').not.toBeNull();
   await page.context().close();
 });
 

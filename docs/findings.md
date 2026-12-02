@@ -271,6 +271,24 @@ fixture written by hand.
   in 14 the `?` ends a list item (#39), in 17 it is inside a sentence that
   ends with `.`, and 11 end on a list or a closing sentence with the `?`
   elsewhere. The script prints both rules' counts.
+- **The peck rule** (card spec, section 7; #73). Measured 2026-12-02 with
+  the same script, which prints its counts on a line of its own. The closing
+  line is the one the peck skill gives (airig 0.13.0,
+  `skills/peck/SKILL.md`): "Reply `defaults` to take every recommendation,
+  or answer only the ones you want to change." In the 250 newest
+  transcripts (Claude Code 2.1.316 to 2.1.334, 224 of them on 2.1.334):
+  1954 finished turns, 27 end on a question by the question mark rule, and
+  14 more end on the closing line. The question mark rule missed all 14: the
+  line has no `?`, so it never can. 13 of the 14 have a `**Q1` line above
+  the closing line, which the card shows; in the other the questions were
+  in an earlier message. Over every transcript on the machine (2531, from
+  2.1.273): 7129 finished turns, 21 end on the closing line, 2 of them
+  written as a quote (`> Reply …`, as the skill shows it), and the rule
+  takes both. The skill wraps the line over two lines of a quote; no reply
+  measured copied the wrap. 21 more of the 250 newest (28 over all) end on
+  another line that names `` `defaults` ``: an agent's own wording, mostly a
+  coordinator passing on another agent's peck in a sentence of its own. The
+  rule does not take those; it matches the skill's fixed line only.
 - **The question tool.** `AskUserQuestion` input is `{questions: [{question,
   header, multiSelect, options: [{label, description, preview?}]}]}`.
 - **Subagents** write to `<project>/<sessionId>/subagents/agent-<id>.jsonl`,

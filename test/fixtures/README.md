@@ -17,6 +17,8 @@ reads it:
 | `claude-turn-done.jsonl` | a prompt, a reply, and `turn_duration`: over |
 | `claude-turn-typed.jsonl` | the same turn as Claude Code 2.1.334 writes it: the prompt carries `origin.kind` `human`, which the conversation view needs to show it as a prompt (issue #8) |
 | `claude-turn-question.jsonl` | over, and the reply ends on a question (WAITING) |
+| `claude-turn-peck.jsonl` | over, and the reply is a peck: questions, then the peck's closing line, no `?` at the end (WAITING, #73) |
+| `claude-turn-peck-reworded.jsonl` | the same peck with its closing line reworded: not the skill's line, so DONE |
 | `claude-turn-running.jsonl` | a tool call with no result yet: running |
 | `claude-turn-interrupted.jsonl` | a reply cut off, then `[Request interrupted by user]` |
 | `claude-turn-api-error.jsonl` | an assistant record with `isApiErrorMessage` |
