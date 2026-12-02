@@ -53,8 +53,10 @@ function nameId(key: string): string {
  * its state (components/tokens.ts, stateStyles); `data-lit` marks a card in
  * ATTENTION, which is drawn in its state's colour. A failed card elsewhere,
  * such as one that ended unexpectedly in DONE, is history and stays quiet.
+ * `search` is the board's session filter as a query, which the name's link
+ * carries to the card's page and back (issue #81).
  */
-export function cardView(card: Card, now: number): TemplateResult {
+export function cardView(card: Card, now: number, search = ''): TemplateResult {
   const reason = reasonText(card);
   const context = contextView(card.context);
   const review = reviewView(card.review);
@@ -73,7 +75,7 @@ export function cardView(card: Card, now: number): TemplateResult {
         <h3 id=${id}>
           ${card.unread ? html`<span class="unread" aria-hidden="true"></span><span class="vh">Unread: </span>` : nothing}<a
             class="sensitive"
-            href=${detailPath(card.key)}
+            href=${`${detailPath(card.key)}${search}`}
             >${nameText(card)}</a
           >
         </h3>

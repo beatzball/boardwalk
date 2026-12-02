@@ -19,6 +19,9 @@ import {
   reviewView,
   subagentsText,
   tokensText,
+  summaryText,
+  showingText,
+  hiddenText,
 } from '../board/display.js';
 import { card } from './lib/cards.js';
 
@@ -170,5 +173,26 @@ describe('times and counts', () => {
     expect(tokensText(4210)).toBe('4.2k');
     expect(tokensText(45_000)).toBe('45k');
     expect(tokensText(1_200_000)).toBe('1.2M');
+  });
+});
+
+describe('the words for the session filter (issue #81)', () => {
+  it('the summary counts every agent, and says how many that need you are hidden', () => {
+    expect(summaryText(1, 0)).toBe('1 agent');
+    expect(summaryText(9, 1)).toBe('9 agents, 1 needs you');
+    expect(summaryText(9, 3)).toBe('9 agents, 3 need you');
+    expect(summaryText(9, 1, 1)).toBe('9 agents, 1 needs you, in a hidden session');
+    expect(summaryText(9, 3, 3)).toBe('9 agents, 3 need you, all in hidden sessions');
+    expect(summaryText(9, 3, 1)).toBe('9 agents, 3 need you, 1 of them in a hidden session');
+    expect(summaryText(9, 3, 2)).toBe('9 agents, 3 need you, 2 of them in hidden sessions');
+  });
+
+  it('says what is shown, and what each column holds in hidden sessions', () => {
+    expect(showingText(3, 9, 12, 40)).toBe('Showing 3 of 9 sessions, 12 of 40 agents');
+    expect(showingText(1, 2, 1, 1)).toBe('Showing 1 of 2 sessions, 1 of 1 agent');
+    expect(showingText(0, 2, 0, 3)).toBe('Showing no sessions. All 3 agents are hidden.');
+    expect(showingText(0, 1, 0, 1)).toBe('Showing no sessions. The 1 agent is hidden.');
+    expect(hiddenText(1)).toBe('1 more in a hidden session');
+    expect(hiddenText(4)).toBe('4 more in hidden sessions');
   });
 });

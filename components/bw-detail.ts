@@ -376,6 +376,8 @@ export class BwDetail extends LitElement {
   @property({ attribute: false }) boardWarnings: Warning[] = [];
   /** True while the earlier page is being read. */
   @property({ type: Boolean }) loadingEarlier = false;
+  /** The board's address, with the session filter the card's link carried (issue #81). */
+  @property({ attribute: false }) back = '/';
 
   private askEarlier(): void {
     this.dispatchEvent(new CustomEvent('bw-earlier', { bubbles: true, composed: true }));
@@ -406,7 +408,7 @@ export class BwDetail extends LitElement {
     const status = STATUS_LINE[d.status];
     return html`
       <header class="top">
-        <a href="/">Back to the board</a>
+        <a href=${this.back}>Back to the board</a>
         <p class="live" data-state=${this.state}>${liveText(this.state, this.asOf)}</p>
       </header>
       ${this.state === 'dropped'

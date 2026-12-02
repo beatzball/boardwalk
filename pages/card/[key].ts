@@ -6,6 +6,7 @@ import { afterEarlier, afterNewest, conversationMark, type CardDetail } from '..
 import { joinFeed, type Membership } from '../../board/feed-browser.js';
 import { decodePageDetail, failedDetail, keyFromParam, loadPageDetail } from '../../board/page-detail.js';
 import { cardDetail, earlierMessages } from '../../server/board/detail.server.js';
+import { filterQuery } from '../../board/sessions.js';
 import { PAGE_HEAD, tokens } from '../../components/tokens.js';
 import '../../components/bw-detail.js';
 
@@ -23,11 +24,18 @@ import '../../components/bw-detail.js';
  * goes from the feed has closed: the page reads it once more, and the server
  * answers from its transcript and roost's kept replies.
  */
-export const pageData = definePageData(async (event) => ({
-  ...(await loadPageDetail(event, keyFromParam(event.context.params?.key))),
-  seoTitle: 'boardwalk: conversation',
-  seoHead: PAGE_HEAD,
-}));
+export const pageData = definePageData(async (event) => {
+  const at = event.path.indexOf('?');
+  return {
+    ...(await loadPageDetail(event, keyFromParam(event.context.params?.key))),
+    // The board's session filter, which the card's link carried here, for
+    // "Back to the board" (issue #81). Written again from the filter, not
+    // copied from the request.
+    search: at === -1 ? '' : filterQuery(event.path.slice(at)),
+    seoTitle: 'boardwalk: conversation',
+    seoHead: PAGE_HEAD,
+  };
+});
 
 /** A burst of card lines makes one read, this long after the first. */
 const READ_AFTER_MS = 150;
@@ -173,11 +181,24 @@ export class CardPage extends LitroPage {
     }
   }
 
+  /**
+   * Where "Back to the board" goes: the board with the session filter the
+   * card's link carried (issue #81), so a filtered view, bookmarked or not,
+   * survives a look at one card. The page's own address in the browser,
+   * the page data's on the server.
+   */
+  private back(): string {
+    if (!isServer) return `/${filterQuery(location.search)}`;
+    const search = (this.serverData as { search?: unknown } | null)?.search;
+    return `/${typeof search === 'string' ? search : ''}`;
+  }
+
   render() {
     const d = this.detail();
     const view = this.membership?.feed.view;
     return html`<bw-detail
       .detail=${d}
+      .back=${this.back()}
       .state=${view?.state ?? 'fresh'}
       .asOf=${view?.asOf ?? d.at}
       .boardWarnings=${view?.warnings ?? []}

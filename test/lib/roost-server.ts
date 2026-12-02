@@ -237,6 +237,12 @@ export interface SpawnAgentOptions {
   sessionId?: string;
   /** Run `roost identify` before anything else. Default true. */
   identify?: boolean;
+  /**
+   * The tmux session to start the agent in, made if it is not there yet.
+   * Letters, digits, `-`. Default: the session tmux picks, `main` until a
+   * test makes another.
+   */
+  tmuxSession?: string;
 }
 
 let agentCount = 0;
@@ -348,7 +354,30 @@ export class RoostServer {
     const cmd = ['exec /bin/sh -c', shq(script), 'fake-agent', process.execPath, FAKE_AGENT, agentDir].map((w, i) =>
       i < 2 ? w : shq(w),
     );
-    const made = await this.tmux(['new-window', '-d', '-P', '-F', '#{pane_id}', '-n', opts.name, '-c', cwd, cmd.join(' ')]);
+    const target: string[] = [];
+    if (opts.tmuxSession !== undefined) {
+      const name = opts.tmuxSession;
+      if (!/^[A-Za-z0-9-]{1,40}$/.test(name)) throw new Error(`bad tmux session name: ${name}`);
+      // `=` matches the name exactly, not as a prefix of another session's.
+      if ((await this.tmux(['has-session', '-t', `=${name}`])).code !== 0) {
+        const r = await this.tmux(['new-session', '-d', '-s', name, '-x', '200', '-y', '50', 'ENV= exec /bin/sh']);
+        if (r.code !== 0) throw new Error(`new-session ${name} failed (${r.code}): ${r.stderr}`);
+      }
+      target.push('-t', `=${name}:`);
+    }
+    const made = await this.tmux([
+      'new-window',
+      ...target,
+      '-d',
+      '-P',
+      '-F',
+      '#{pane_id}',
+      '-n',
+      opts.name,
+      '-c',
+      cwd,
+      cmd.join(' '),
+    ]);
     const pane = made.stdout.trim();
     if (made.code !== 0 || !/^%\d+$/.test(pane)) throw new Error(`new-window failed (${made.code}): ${made.stderr}`);
 

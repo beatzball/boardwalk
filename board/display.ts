@@ -34,6 +34,35 @@ export const GROUP_LABEL: Record<Group, string> = {
   ended: 'Ended unexpectedly',
 };
 
+/** The board's line under its name: how many agents, and how many need you (issue #81: and how many of those the filter hides). */
+export function summaryText(total: number, needYou: number, hiddenNeedYou = 0): string {
+  let text = total === 1 ? '1 agent' : `${total} agents`;
+  if (needYou) text += `, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`;
+  if (hiddenNeedYou) {
+    text +=
+      hiddenNeedYou === needYou
+        ? needYou === 1
+          ? ', in a hidden session'
+          : ', all in hidden sessions'
+        : `, ${hiddenNeedYou} of them in ${hiddenNeedYou === 1 ? 'a hidden session' : 'hidden sessions'}`;
+  }
+  return text;
+}
+
+/** What the session filter shows, in words (issue #81). */
+export function showingText(sessions: number, ofSessions: number, agents: number, ofAgents: number): string {
+  // Every chip off (PR #90 review): say so plainly, not "Showing 0 of 2".
+  if (sessions === 0 && agents === 0) {
+    return `Showing no sessions. ${ofAgents === 1 ? 'The 1 agent is' : `All ${ofAgents} agents are`} hidden.`;
+  }
+  return `Showing ${sessions} of ${ofSessions} ${ofSessions === 1 ? 'session' : 'sessions'}, ${agents} of ${ofAgents} ${ofAgents === 1 ? 'agent' : 'agents'}`;
+}
+
+/** A column's line about the cards it holds in hidden sessions. */
+export function hiddenText(n: number): string {
+  return n === 1 ? '1 more in a hidden session' : `${n} more in hidden sessions`;
+}
+
 export const CHIP_LABEL: Record<Chip, string> = {
   'needs-you': 'needs you',
   failed: 'failed',

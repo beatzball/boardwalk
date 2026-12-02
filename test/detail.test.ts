@@ -370,8 +370,10 @@ const detail = (fields: Partial<CardDetail> = {}): CardDetail => ({
   ...fields,
 });
 
-async function renderDetailPage(d: CardDetail): Promise<string> {
-  return collectResult(render(html`<page-card-key .serverData=${encodePageDetail(d)}></page-card-key>`));
+/** `search`: the board's filter the card's link carried, as pages/card/[key].ts writes it. */
+async function renderDetailPage(d: CardDetail, search = ''): Promise<string> {
+  const data = { ...encodePageDetail(d), search };
+  return collectResult(render(html`<page-card-key .serverData=${data}></page-card-key>`));
 }
 
 afterEach(() => setDetailLoader(null));
@@ -413,6 +415,12 @@ describe('the detail page, rendered on the server', () => {
     expect(await renderDetailPage(detail({ status: 'closed' }))).toContain('This pane has closed.');
     const unknown = await renderDetailPage(detail({ card: null, status: 'unknown', notes: [UNKNOWN_CARD] }));
     expect(unknown).toContain(UNKNOWN_CARD);
+  });
+
+  it("goes back to the board with the filter the card's link carried (PR #90 review)", async () => {
+    expect(await renderDetailPage(detail())).toContain('<a href="/">Back to the board</a>');
+    const out = await renderDetailPage(detail(), '?session=web&group=session');
+    expect(out).toContain('<a href="/?session=web&amp;group=session">Back to the board</a>');
   });
 
   it('offers the earlier messages when there are some', async () => {
