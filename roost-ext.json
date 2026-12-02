@@ -2,6 +2,7 @@
   "name": "boardwalk",
   "contract": 1,
   "roost": ">=0.6.0 <1.0.0",
+  "needs": ["fleet"],
   "commands": ["board"],
-  "description": "A board over every agent in your roost, in the browser. Not built yet."
+  "description": "A board over every agent in your roost, in the browser."
 }
