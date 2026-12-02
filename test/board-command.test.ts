@@ -48,6 +48,10 @@ function board(args: string[], env: Record<string, string> = {}) {
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH ?? '/usr/bin:/bin',
+      // roost always sets HOME. Both point into the folder, so an installed
+      // board's look at roost's lockfile never reads the real one.
+      HOME: dir,
+      XDG_STATE_HOME: join(dir, 'xdg-state'),
       ROOST_EXT_STATE: state,
       BOARDWALK_NODE: process.execPath,
       ...env,

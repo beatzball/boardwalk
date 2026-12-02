@@ -33,7 +33,9 @@ the conventions the code will follow.
   where the first one is. `roost board status` says whether it is running, its
   address and its version. An installed board is built once with
   `roost board setup` (it needs npm and the network), and again after each
-  `roost ext update`. The port is `BOARDWALK_PORT`, else the last one used,
-  else 7420. The store, the pid and port files and the build live in roost's
-  state directory for the extension, or `data/` in a checkout, never in the
-  installed copy, so `roost ext verify` still matches after a run (#9).
+  `roost ext update`. Setup builds the commit roost pinned in its lockfile,
+  never whatever the clone's HEAD names. The port is `BOARDWALK_PORT`, else
+  the last one used, else 7420. The store, the pid and port files and the
+  build live in roost's state directory for the extension, or `data/` in a
+  checkout, never in the installed copy, so `roost ext verify` still matches
+  after a run (#9).

@@ -19,6 +19,12 @@
  * from the network, so a fake `npm` links this checkout's node_modules
  * instead. Every other npm command, the build included, is the real one, so
  * setup really builds the installed commit from a copy of it.
+ *
+ * "The installed commit" is the one roost pinned in its lockfile. Before
+ * setup runs, the clone's HEAD is moved to another commit, as one git command
+ * in the clone could do, without changing a file `roost ext verify` checks.
+ * That commit's build script leaves a marker file: setup must build the
+ * pinned commit, so the marker must never appear.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import {
@@ -45,8 +51,11 @@ let env: NodeJS.ProcessEnv;
 /** Where roost puts the clone and the extension's state, inside the throwaway homes. */
 let extDir = '';
 let extState = '';
-/** The commit the bare repository holds. */
+/** The commit the bare repository holds, which roost pins at install. */
 let commit = '';
+/** A commit the clone also holds, whose build script leaves `marker`. */
+let notPinned = '';
+let marker = '';
 let port = 0;
 
 /** A board started in the background, with what it printed so far. */
@@ -61,8 +70,8 @@ function roost(args: string[], opts: { timeoutMs?: number } = {}) {
   return run(path.join(server.roostHome, 'bin/roost'), args, { env, ...opts });
 }
 
-function git(args: string[], cwd: string): string {
-  return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+function git(args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}): string {
+  return execFileSync('git', args, { cwd, env: { ...env, ...extra }, encoding: 'utf8' }).trim();
 }
 
 /** A port nothing holds right now, chosen by the kernel. */
@@ -145,6 +154,26 @@ beforeAll(async () => {
     CHECKOUT,
   );
   commit = git(['rev-parse', 'HEAD'], src);
+
+  // The commit that is not pinned: the same tree, but a build script that
+  // leaves a marker before it builds. Made with plumbing and an index of its
+  // own, so neither the checkout nor src's index changes.
+  marker = path.join(server.dir, 'built-the-unpinned-commit');
+  const pkg = JSON.parse(readFileSync(path.join(CHECKOUT, 'package.json'), 'utf8'));
+  pkg.scripts.build = `touch "$BOARDWALK_TEST_MARKER" && ${pkg.scripts.build}`;
+  const pkgFile = path.join(server.dir, 'package.json.not-pinned');
+  writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`);
+  const index = { GIT_INDEX_FILE: path.join(server.dir, 'not-pinned.index') };
+  const blob = git([`--git-dir=${src}/.git`, 'hash-object', '-w', pkgFile], server.dir);
+  git([`--git-dir=${src}/.git`, 'read-tree', commit], server.dir, index);
+  git([`--git-dir=${src}/.git`, 'update-index', '--cacheinfo', `100644,${blob},package.json`], server.dir, index);
+  const otherTree = git([`--git-dir=${src}/.git`, 'write-tree'], server.dir, index);
+  notPinned = git(
+    ['-c', 'user.name=boardwalk test', '-c', 'user.email=test@example.invalid', `--git-dir=${src}/.git`, 'commit-tree', otherTree, '-p', commit, '-m', 'not the pinned commit'],
+    server.dir,
+  );
+  git([`--git-dir=${src}/.git`, 'update-ref', 'refs/heads/not-pinned', notPinned], server.dir);
+
   const remotes = path.join(server.dir, 'remotes');
   mkdirSync(path.join(remotes, 'beatzball'), { recursive: true });
   git(['clone', '-q', '--bare', src, path.join(remotes, 'beatzball/boardwalk')], server.dir);
@@ -173,6 +202,7 @@ beforeAll(async () => {
     BOARDWALK_TEST_NPM_LOG: path.join(server.dir, 'npm.log'),
     BOARDWALK_TEST_NODE_MODULES: path.join(CHECKOUT, 'node_modules'),
     BOARDWALK_TEST_REAL_NPM: realNpm,
+    BOARDWALK_TEST_MARKER: marker,
     npm_config_update_notifier: 'false',
     ROOST_EXT_GIT_BASE: `file://${remotes}/`,
   };
@@ -212,11 +242,22 @@ describe('roost board, installed with roost ext install', () => {
     expect(r.stderr.trimEnd()).toBe('boardwalk: the board is not built yet. Run: roost board setup');
   });
 
-  it('builds the installed commit into its state directory, and the install stays as it was', async () => {
+  it('builds the pinned commit, not the clone\'s HEAD, into its state directory', async () => {
+    // Move the clone's HEAD to the other commit. No file in the clone
+    // changes, so verify still says ok: it is not the check that catches this.
+    git(['fetch', '-q', path.join(server.dir, 'src/.git'), 'refs/heads/not-pinned'], extDir);
+    git(['update-ref', '--no-deref', 'HEAD', notPinned], extDir);
+    expect(git(['rev-parse', 'HEAD'], extDir)).toBe(notPinned);
+    expect((await roost(['ext', 'verify'])).code).toBe(0);
+
     const r = await roost(['board', 'setup'], { timeoutMs: 240_000 });
     expect(r.code, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(readFileSync(env.BOARDWALK_TEST_NPM_LOG as string, 'utf8')).toBe('ci --no-audit --no-fund\nrun build\n');
+    // The pinned commit was built: its stamp, and no marker from the other
+    // commit's build script.
     expect(readFileSync(path.join(extState, 'server/COMMIT'), 'utf8').trim()).toBe(commit);
+    expect(existsSync(marker), 'setup ran the build script of the commit HEAD names').toBe(false);
+    expect(r.stdout).toContain(`boardwalk: built ${commit.slice(0, 7)}.`);
     expect(existsSync(path.join(extState, 'server/server/index.mjs'))).toBe(true);
     // Only the built server is kept: the copy it was built in is gone.
     expect(execFileSync('ls', ['-A', extState], { encoding: 'utf8' }).trim()).toBe('server');
@@ -274,14 +315,14 @@ describe('roost board, installed with roost ext install', () => {
     await stopBoard(board);
   });
 
-  it('refuses a build that is not of the installed commit', async () => {
+  it('refuses a build that is not of the pinned commit', async () => {
     const stamp = path.join(extState, 'server/COMMIT');
     writeFileSync(stamp, '0000000000000000000000000000000000000000\n');
     try {
       const r = await roost(['board']);
       expect(r.code).toBe(1);
       expect(r.stderr.trimEnd()).toBe(
-        `boardwalk: the build is not of the installed commit (${commit.slice(0, 7)}). Run: roost board setup`,
+        `boardwalk: the build is not of the pinned commit (${commit.slice(0, 7)}). Run: roost board setup`,
       );
     } finally {
       writeFileSync(stamp, `${commit}\n`);

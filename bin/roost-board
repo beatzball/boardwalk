@@ -20,6 +20,11 @@
 #   commit, and only the built server is kept: dist/server/ is whole on its
 #   own (Nitro copies the modules it needs into it). A checkout uses its own
 #   `npm run build`, beside this file.
+# - "The pinned commit" is the one in roost's lockfile, never the clone's
+#   HEAD. A git command in the clone can move HEAD without changing a file
+#   that `roost ext verify` hashes (it leaves .git out), and setup runs the
+#   build scripts of whatever commit it copies, so HEAD would let code the
+#   user never agreed to run.
 # - The server is exec'd, so this process becomes it: the pid in board.pid is
 #   the server's, Ctrl-C reaches it, and what it prints (the one-time link
 #   among it) goes to this terminal. Nothing writes the link to a file: the
@@ -38,6 +43,9 @@ if [ -n "${ROOST_EXT_DIR:-}" ]; then
   installed=1
   state="${ROOST_EXT_STATE:?roost sets ROOST_EXT_STATE for an extension}"
   server="$state/server/server/index.mjs"
+  # roost's lockfile, where roost's own docs put it (extensions.md, "Where
+  # the files go"), with the same XDG rule roost uses.
+  ext_lock="${XDG_STATE_HOME:-$HOME/.local/state}/roost/ext.lock"
 else
   installed=0
   state="${ROOST_EXT_STATE:-$here/data}"
@@ -47,6 +55,8 @@ pid_file="$state/board.pid"
 port_file="$state/board.port"
 # The commit an installed board's build was made from, written by setup.
 built_from="$state/server/COMMIT"
+# The manifest's name: the key of this extension's entry in roost's lockfile.
+EXT_NAME=boardwalk
 
 die() {
   echo "boardwalk: $*" >&2
@@ -68,6 +78,18 @@ find_node() {
     '' | *[!0-9]*) die "$node did not run. Set BOARDWALK_NODE to a Node 24 or later." ;;
   esac
   [ "$major" -ge 24 ] || die "Node 24 or later is needed, and $node is Node $major. Install Node 24, or set BOARDWALK_NODE to one."
+}
+
+# Prints the commit roost pinned this extension to, from its lockfile, or
+# fails. Read with Node, which the board needs anyway: `roost ext info` prints
+# the same commit, but as text for people, and needs python3 or jq.
+pinned_commit() {
+  "$node" -e '
+    const [lock, name] = process.argv.slice(1);
+    const c = JSON.parse(require("node:fs").readFileSync(lock, "utf8"))?.[name]?.commit;
+    if (typeof c !== "string" || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c)) process.exit(1);
+    console.log(c);
+  ' "$ext_lock" "$EXT_NAME" 2>/dev/null
 }
 
 # Prints the pid of the board this state directory started, if it still runs.
@@ -107,10 +129,9 @@ start() {
   if [ "$installed" = 1 ]; then
     [ -f "$server" ] || die "the board is not built yet. Run: roost board setup"
     # After `roost ext update` the build is the old commit's until setup runs.
-    want="$(git -C "$ROOST_EXT_DIR" rev-parse HEAD 2>/dev/null || true)"
+    want="$(pinned_commit)" || die "roost's lockfile ($ext_lock) has no pinned commit for $EXT_NAME. Install it again: roost ext install beatzball/boardwalk"
     have="$(head -n 1 "$built_from" 2>/dev/null || true)"
-    [ -n "$want" ] && [ "$want" = "$have" ] ||
-      die "the build is not of the installed commit (${want:0:7}). Run: roost board setup"
+    [ "$want" = "$have" ] || die "the build is not of the pinned commit (${want:0:7}). Run: roost board setup"
   else
     [ -f "$server" ] || die "there is no build in $here/dist/server. Run: npm ci && npm run build"
   fi
@@ -175,15 +196,20 @@ setup() {
   if pid="$(running_pid)"; then
     die "the board is running (pid $pid). Stop it, then run: roost board setup"
   fi
-  commit="$(git -C "$ROOST_EXT_DIR" rev-parse HEAD)" || die "could not read the installed commit in $ROOST_EXT_DIR"
+  commit="$(pinned_commit)" || die "roost's lockfile ($ext_lock) has no pinned commit for $EXT_NAME. Install it again: roost ext install beatzball/boardwalk"
+  # Replacement refs (refs/replace/) would let the clone answer for that
+  # commit with another object; git ignores them with this set.
+  export GIT_NO_REPLACE_OBJECTS=1
+  [ "$(git -C "$ROOST_EXT_DIR" rev-parse --verify --quiet "$commit^{commit}")" = "$commit" ] ||
+    die "the clone in $ROOST_EXT_DIR does not hold the pinned commit ${commit:0:7}. Install it again: roost ext install beatzball/boardwalk"
   # Global, not local: the trap reads it after setup has returned.
   work="$(mktemp -d "$state/setup.XXXXXX")"
   trap 'rm -rf "$work"' EXIT
   # Ctrl-C in the middle of npm still removes the copy and its node_modules.
   trap 'exit 130' INT TERM
   echo "boardwalk: building ${commit:0:7} in $work"
-  # The pinned commit itself, without the clone's .git.
-  git -C "$ROOST_EXT_DIR" archive --format=tar HEAD | tar -x -C "$work" ||
+  # The pinned commit itself, by its full id, without the clone's .git.
+  git -C "$ROOST_EXT_DIR" archive --format=tar "$commit" | tar -x -C "$work" ||
     die "could not copy the installed commit into $work"
   (cd "$work" && npm ci --no-audit --no-fund && npm run build) || die "the build failed; its output is above."
   [ -f "$work/dist/server/server/index.mjs" ] || die "the build made no server in dist/server."
