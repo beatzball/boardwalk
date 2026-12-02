@@ -323,6 +323,10 @@ export class ClaudeSummary {
    */
   private gatherTools(c: Exclude<ClaudeRecord, { kind: 'other' | 'shell-input' | 'shell-output' }>): void {
     if (this.toolPhase === 'closed') return;
+    // Not a turn boundary: a prompt taken into the running turn, or an API
+    // error the turn went past (docs/findings.md). A call made before either
+    // may still wait, so the scan goes on past them.
+    if ((c.kind === 'prompt' && c.midTurn) || (c.kind === 'api-error' && c.stop === 'tool_use')) return;
     if (this.toolPhase === 'gathering') {
       if (c.kind === 'assistant' && c.id === this.toolMsg) this.addTools(c.tools);
       else this.toolPhase = 'closed';
@@ -335,8 +339,9 @@ export class ClaudeSummary {
       this.toolMsg = c.id;
       this.addTools(c.tools);
     } else {
-      // A prompt, an interrupt, an error or a finished reply comes after any
-      // call that is still open: there is none.
+      // A turn boundary: a prompt that starts a turn, a harness turn, an
+      // interrupt, an error that ended the turn, or a finished reply. It comes
+      // after any call that is still open: there is none.
       this.toolPhase = 'closed';
     }
   }

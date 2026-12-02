@@ -32,18 +32,33 @@ export function lastChars(s: string, n: number): string {
   return s.slice(isLowSurrogate(s.charCodeAt(start)) ? start + 1 : start);
 }
 
-/** The last line of a text that is not blank, with its trailing spaces removed. */
+/**
+ * The last line of a text that is not blank, with its trailing spaces removed.
+ * Linear time: no regular expression, which a long run of spaces in a reply
+ * would make quadratic.
+ */
 export function lastLine(text: string): string {
-  const lines = text.replace(/\s+$/, '').split('\n');
-  return (lines.at(-1) ?? '').trimEnd();
+  const t = text.trimEnd();
+  return t.slice(t.lastIndexOf('\n') + 1);
 }
+
+/** The marks the question test strips from the end of a line, besides spaces. */
+const QUESTION_SUFFIX = new Set(['*', '_', ')', '`']);
 
 /**
  * The card spec's question test (section 7): the reply ends on a question
  * when its last line that is not blank, with trailing spaces and `*`, `_`,
  * `)` and `` ` `` removed, ends with `?`. Measured on real replies in
- * docs/findings.md, "The question test".
+ * docs/findings.md, "The question test". One backward scan, so a long run of
+ * spaces or marks costs linear time.
  */
 export function endsOnQuestion(text: string): boolean {
-  return lastLine(text).replace(/[\s*_)`]+$/, '').endsWith('?');
+  const line = lastLine(text);
+  let end = line.length;
+  while (end > 0) {
+    const ch = line[end - 1]!;
+    if (!QUESTION_SUFFIX.has(ch) && ch.trim() !== '') break;
+    end--;
+  }
+  return end > 0 && line[end - 1] === '?';
 }

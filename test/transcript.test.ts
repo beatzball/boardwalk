@@ -149,6 +149,20 @@ describe('Claude Code: a turn that is running', () => {
       },
     ]);
   });
+
+  it('still lists a parallel call that waits after a prompt is taken mid-turn', async () => {
+    const s = await claude('parallel-mid-turn.jsonl');
+    expect(s.turn).toBe('running');
+    expect(s.prompt?.text).toBe('use the changelog too');
+    expect(s.queued).toEqual([]);
+    expect(s.pending).toEqual([
+      {
+        id: 'toolu_a2',
+        name: 'AskUserQuestion',
+        questions: [{ text: 'Which version number?', header: 'Version', multiSelect: false, options: ['1.0.0', '0.9.0'] }],
+      },
+    ]);
+  });
 });
 
 describe('Claude Code: how a turn ends', () => {
@@ -194,6 +208,8 @@ describe('Claude Code: how a turn ends', () => {
     const s = await claude('api-error-mid-turn.jsonl');
     expect(s.turn).toBe('running');
     expect(s.apiError).toBeNull();
+    // The turn went past the error, so the call before it still waits.
+    expect(s.pending).toEqual([{ id: 'toolu_61', name: 'Bash', questions: null }]);
   });
 });
 
@@ -401,6 +417,21 @@ describe('the question test (card spec, section 7)', () => {
     ['', false],
   ])('%j ends on a question: %s', (text, expected) => {
     expect(endsOnQuestion(text)).toBe(expected);
+  });
+
+  it('takes linear time on a very long run of spaces or marks', () => {
+    // A regular expression took 1.7 s on a run of 40,000 spaces, and four
+    // times that for twice the run. These are 250,000 long.
+    const run = 250_000;
+    const cases: [string, boolean][] = [
+      [`Is it?${'*'.repeat(run)}x`, false],
+      [`a${' '.repeat(run)}b`, false],
+      [`Is it?${' *_)`'.repeat(run / 5)}`, true],
+      [`Done.${'\n \t'.repeat(run / 3)}`, false],
+    ];
+    const t = performance.now();
+    for (const [text, expected] of cases) expect(endsOnQuestion(text)).toBe(expected);
+    expect(performance.now() - t).toBeLessThan(100);
   });
 });
 
