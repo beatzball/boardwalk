@@ -73,6 +73,7 @@ export interface Status {
   running: boolean;
   socket: string;
   socket_kind: 'name' | 'path';
+  sessions: { name: string; windows: number; attached_clients: number }[];
   panes: StatusPane[];
 }
 

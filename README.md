@@ -56,7 +56,9 @@ roost server, on a socket in a temp directory, and never touches yours. The
 tests find roost through `BOARDWALK_TEST_ROOST_HOME`, else `ROOST_HOME`, else
 the `roost` on your `PATH`; `scripts/fetch-roost DIR` puts the version CI is
 pinned to in `DIR`. Both suites run through `scripts/with-canary`, which fails
-the run if anything reached your real home. The harness is in `test/lib/`.
+the run if anything reached your real home. It also gives the run its own
+`TMUX_TMPDIR`, so a bare `roost` call in a test finds no server, not your live
+one. The harness is in `test/lib/`.
 
 Both servers listen on `127.0.0.1` only. The built server refuses to start
 without a loopback host, so start it with `npm run preview` or set

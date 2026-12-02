@@ -15,8 +15,11 @@
  * - writes-token.planted.ts writes the run's token into the pane records
  *   under the real home by path, not through HOME. The token search must
  *   catch it.
+ * - starts-default-server.planted.ts starts a tmux server where a bare
+ *   `roost` would, and leaves it. The wrapper must end it and fail the run.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { run } from '../lib/roost-server.js';
@@ -26,13 +29,18 @@ const WRAPPER = path.resolve('scripts/with-canary');
 // Under /tmp, as the wrapper's own temp directories are. writes-token checks
 // that its "real home" is a temp directory before it writes there.
 const fakeRealHome = mkdtempSync('/tmp/bw-fakehome-');
+// For what a planted run hands back. Not in fakeRealHome: anything written
+// there carries the run's token, and the token search would fail the run
+// for that alone.
+const handBack = mkdtempSync('/tmp/bw-handback-');
 
 afterAll(() => {
   rmSync(fakeRealHome, { recursive: true, force: true });
+  rmSync(handBack, { recursive: true, force: true });
 });
 
-function plantedRun(file: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeRealHome, BOARDWALK_PLANTED: '1' };
+function plantedRun(file: string, extra: NodeJS.ProcessEnv = {}) {
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeRealHome, BOARDWALK_PLANTED: '1', ...extra };
   // What the outer wrapper set for this run is cleared, so the inner one
   // derives every real place from HOME, as on a developer's machine.
   for (const k of [
@@ -51,6 +59,8 @@ function plantedRun(file: string) {
     'BOARDWALK_CANARY',
     'BOARDWALK_RUN_TOKEN',
     'BOARDWALK_REAL_HOME',
+    'BOARDWALK_SCRATCH',
+    'TMUX_TMPDIR',
   ]) {
     delete env[k];
   }
@@ -80,5 +90,20 @@ describe('scripts/with-canary', () => {
     expect(r.stdout).toMatch(/1 passed/);
     expect(r.stderr).toContain(`${fakeRealHome}/.local/state/roost/panes/planted.txt`);
     expect(r.code).toBe(1);
+  });
+
+  it('ends a tmux server a test left on the default socket, and fails the run', async () => {
+    const ready = path.join(handBack, 'ready-socket');
+    const r = await plantedRun('starts-default-server.planted.ts', { BOARDWALK_PLANTED_READY: ready });
+    const socket = readFileSync(ready, 'utf8');
+    expect(r.stdout).toMatch(/1 passed/);
+    expect(r.stderr).toMatch(/with-canary: a tmux server was started outside the harness/);
+    expect(r.stderr).toContain(socket);
+    // The stray server is the only leak: the canary and the token search
+    // found nothing else.
+    expect(r.stderr).not.toMatch(/the run wrote where|the run left its token/);
+    expect(r.code).toBe(1);
+    // Gone, not only reported: nothing answers on that socket any more.
+    expect(spawnSync('tmux', ['-S', socket, 'has-session'], { stdio: 'ignore' }).status).not.toBe(0);
   });
 });

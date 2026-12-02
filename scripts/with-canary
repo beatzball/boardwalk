@@ -34,7 +34,18 @@
 # Linux writes a font cache to $XDG_CACHE_HOME, which the canary caught the
 # first time the browser suite ran in the Ubuntu container.
 #
-# A run interrupted with Ctrl-C still gets both checks. test/integration/
+# TMUX_TMPDIR is set to a folder of the run's own, which exists, so a bare
+# `roost` or `tmux -L NAME` inside the run resolves to a socket in that
+# folder, and never to the live `-L roost` server in the real
+# /tmp/tmux-<uid>/. Clearing TMUX and ROOST_SOCKET alone left that fall-back
+# open: with neither set, roost asks for `-L roost`. It must exist: tmux
+# falls back to the real folder when TMUX_TMPDIR names one that does not
+# (measured by roost, its tests/lib.sh). A server found there afterwards was
+# started outside the harness: it is ended by its socket path and fails the
+# run. test/integration/isolation.test.ts proves a bare roost call sees no
+# live server, against a planted one it must see.
+#
+# A run interrupted with Ctrl-C still gets every check. test/integration/
 # canary.test.ts plants a leak of each kind and proves the run fails.
 set -uo pipefail
 
@@ -70,7 +81,8 @@ token="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 run="$(mktemp -d "/tmp/bwc-$token.XXXXXX")" || exit 1
 run="$(cd -P "$run" && pwd)"
 canary="$run/canary"
-mkdir -p "$canary/home" "$run/scratch"
+mkdir -p "$canary/home" "$run/scratch" "$run/tmux"
+chmod 700 "$run/tmux"
 touch "$run/start"
 # The marker's own time can round down below a write made in the same
 # second, never above it, so a leak is not missed; at worst a write from the
@@ -89,7 +101,7 @@ env -u TMUX -u TMUX_PANE -u ROOST_SOCKET -u ROOST_SOCKET_FLAG -u ZDOTDIR -u ROOS
   ROOST_RECORD_DIR="$canary/roost-records" ROOST_SHAPE_DIR="$canary/roost-shapes" \
   PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$pw_default}" \
   BOARDWALK_CANARY="$canary" BOARDWALK_RUN_TOKEN="$token" BOARDWALK_REAL_HOME="$real_home" \
-  BOARDWALK_SCRATCH="$run/scratch" \
+  BOARDWALK_SCRATCH="$run/scratch" TMUX_TMPDIR="$run/tmux" \
   "$@"
 rc=$?
 
@@ -122,6 +134,17 @@ for d in "${roots[@]}"; do scan "$d"; done
 scan "$real_home" 1
 if [ -n "$hits" ]; then
   printf 'with-canary: the run left its token (%s) in the real home:\n%s' "$token" "$hits" >&2
+  leaks=1
+fi
+
+# 3. A tmux server on a socket under the run's TMUX_TMPDIR: something ran a
+#    bare `roost` that starts a server, or `tmux -L NAME`, instead of going
+#    through the harness. Ended by that socket path, never by name, before
+#    the folder holding it goes.
+strays="$(find "$run/tmux" -type s 2>/dev/null | sort)"
+if [ -n "$strays" ]; then
+  while IFS= read -r sock; do tmux -S "$sock" kill-server 2>/dev/null; done <<< "$strays"
+  printf 'with-canary: a tmux server was started outside the harness, under TMUX_TMPDIR:\n%s\n' "$strays" >&2
   leaks=1
 fi
 
