@@ -12,7 +12,8 @@
  *
  * - **review state** (section 6, git and `gh`; #58): `review` is `null`, so
  *   every card in DONE is in its "Done" group, which is what section 7 says
- *   for review state that is unknown;
+ *   for review state that is unknown, except a died card (row 1), which is
+ *   in "Ended unexpectedly";
  * - **unread** (section 8; #57): `false` for every card. Nothing on the board
  *   can mark a card read until the card detail (#8), so an unread mark would
  *   hold every finished card in DONE for good.
@@ -299,12 +300,18 @@ export function paneCard(f: PaneFacts, nowMs: number, home: string, project: str
 /** The states a pane can close in that make it a died card (row 1). */
 export const DIED_FROM: ReadonlySet<string> = new Set(['working', 'blocked', 'error']);
 
-/** Row 1: a pane that closed while it was working, blocked or in error. */
+/**
+ * Row 1: a pane that closed while it was working, blocked or in error. It goes
+ * to DONE's last group, not ATTENTION: a pane that is gone cannot be answered,
+ * and most such closes are a coordinator closing a helper on purpose, which
+ * roost's `closed` line cannot yet tell from a crash (owner, 2026-12-02, #64).
+ * The chip stays `failed`, so it still reads as something that went wrong.
+ */
 export function diedCard(base: Card, from: string, at: number): Card {
   return {
     ...base,
-    column: 'attention',
-    group: null,
+    column: 'done',
+    group: 'ended',
     chip: 'failed',
     reason: `died: the pane closed while it was ${from}`,
     since: at,
@@ -322,8 +329,8 @@ export function closedLineCard(key: string, paneId: string, at: number, turn: nu
     dir: null,
     project: null,
     branch: null,
-    column: 'attention',
-    group: null,
+    column: 'done',
+    group: 'ended',
     chip: 'failed',
     reason: null,
     since: at,

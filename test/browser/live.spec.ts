@@ -2,7 +2,8 @@
  * The board against a real throwaway roost server (issue #7, "Done when"):
  * three fake agents, working, blocked and done, each visible in its column;
  * a state change on screen without a reload, within a second (card spec,
- * section 9, "Targets"); a planted control that hides the columns and must
+ * section 9, "Targets"); a pane that closes while it works, in DONE under
+ * "Ended unexpectedly" (#64); a planted control that hides the columns and must
  * fail the check; and, with roost not running or not named, the page draws
  * the board with the warning, not an error page.
  *
@@ -22,6 +23,12 @@ const column = (page: Page, name: string) => page.getByRole('region', { name, ex
 /** A card, found by its name inside one column. */
 const cardIn = (page: Page, columnName: string, cardName: string) =>
   column(page, columnName).getByRole('article', { name: cardName, exact: true, includeHidden: true });
+
+/** A card inside one of DONE's groups, found by the group's heading. */
+const cardInGroup = (page: Page, groupName: string, cardName: string) =>
+  column(page, 'Done')
+    .getByRole('group', { name: groupName, exact: true, includeHidden: true })
+    .getByRole('article', { name: cardName, exact: true, includeHidden: true });
 
 /** The live marker says the feed's `hello` arrived. */
 const live = (page: Page) => page.locator('bw-board p.live[data-state="live"]');
@@ -113,6 +120,39 @@ test('a state change shows up without a reload, within a second', async ({ brows
   await expect(cardIn(page, 'Done', 'done-agent')).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__sameLoad)).toBe(true);
   expect(ms, 'a change on screen within 1 s (card spec, section 9)').toBeLessThan(1_000);
+  await page.context().close();
+});
+
+test('a pane that closes while working shows in DONE under "Ended unexpectedly", not in ATTENTION (#64)', async ({
+  browser,
+}) => {
+  const ending = await server.spawnAgent({ name: 'ending-agent' });
+  await ending.working();
+  const page = await openOn(browser, board);
+  await page.goto(board.url);
+  await expectShown(cardIn(page, 'Working', 'ending-agent'));
+
+  // The agent exits and its pane closes while it works: roost writes a
+  // `closed` line from `working` (row 1 of the truth table).
+  await ending.close();
+  await expectShown(cardInGroup(page, 'Ended unexpectedly', 'ending-agent'));
+  await expect(cardInGroup(page, 'Ended unexpectedly', 'ending-agent')).toContainText(
+    'died: the pane closed while it was working',
+  );
+  await expect(cardIn(page, 'Attention', 'ending-agent')).toHaveCount(0);
+  await expect(cardIn(page, 'Working', 'ending-agent')).toHaveCount(0);
+  // Four agents, and only the blocked one needs you: the ended card is not counted.
+  await expect(page.locator('bw-board p.summary')).toHaveText('4 agents, 1 needs you');
+
+  // Planted control, must fail the check: a card that is on screen, but in
+  // another column, is not found in the group. So the check above looked
+  // inside the group, not anywhere on the page.
+  await expectShown(cardIn(page, 'Attention', 'blocked-agent'));
+  const failure = await expectShown(cardInGroup(page, 'Ended unexpectedly', 'blocked-agent'), { timeout: 2_000 }).then(
+    () => null,
+    (err: Error) => err,
+  );
+  expect(failure, 'the check found a card outside the "Ended unexpectedly" group').not.toBeNull();
   await page.context().close();
 });
 

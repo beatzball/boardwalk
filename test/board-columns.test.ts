@@ -55,4 +55,11 @@ describe('the board columns (card spec, section 7)', () => {
     expect(groups.map((g) => g.group)).toEqual(['landing', 'done']);
     expect(groups[1].cards).toEqual([done, unknown]);
   });
+
+  it('lists the ended group last, below Done (#64)', () => {
+    const ended = card({ column: 'done', group: 'ended', chip: 'failed' });
+    const done = card({ column: 'done', group: 'done' });
+    const review = card({ column: 'done', group: 'review' });
+    expect(doneGroups([ended, done, review]).map((g) => g.group)).toEqual(['review', 'done', 'ended']);
+  });
 });

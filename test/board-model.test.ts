@@ -118,7 +118,7 @@ describe('applying an event line (section 9)', () => {
     model.applyEvent(event({ pane: '%2', event: 'closed', from: 'blocked', to: null }), NOW);
     model.applyEvent(event({ pane: '%3', event: 'closed', from: 'done', to: null }), NOW);
     const cards = byKey(model.cards(NOW));
-    expect(cards['p-ves-m71-0']).toMatchObject({ column: 'attention', reason: 'died: the pane closed while it was blocked' });
+    expect(cards['p-ves-m71-0']).toMatchObject({ column: 'done', group: 'ended', chip: 'failed', reason: 'died: the pane closed while it was blocked' });
     expect(cards['p-ya1-z1f-w']).toBeUndefined();
   });
 
@@ -178,7 +178,9 @@ describe('the event log, read once at start (step 1)', () => {
     expect(died).toHaveLength(1);
     expect(died[0]).toMatchObject({
       pane: { id: '%30' },
-      column: 'attention',
+      column: 'done',
+      group: 'ended',
+      chip: 'failed',
       reason: 'died: the pane closed while it was working',
       turn: 5,
     });

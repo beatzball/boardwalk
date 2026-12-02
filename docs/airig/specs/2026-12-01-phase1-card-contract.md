@@ -61,12 +61,23 @@ kept below each, for the record.
 | D3 | Where does a card go when no source can tell its state? | IDLE, with a grey "unknown" chip, never the idle chip (section 7) | A, 2026-12-01 |
 | D4 | What does one line of the live feed carry? | One snapshot when the stream opens, then one line per changed card (section 10) | A, 2026-12-01 |
 | D5 | The 300 ms target | First paint from the server's model in 300 ms; a change on screen within 1 s of the agent's hook (section 9) | A, 2026-12-01 |
+| D6 | Where does a card go when its pane closed while it worked (row 1)? | DONE, in a last group "Ended unexpectedly", with the `failed` chip, for 24 hours. Row 2, an agent that left a shell in its pane, stays in ATTENTION (section 7, #64) | owner, 2026-12-02 |
 
 **D2's question test changed on 2026-12-02**, by the user's decision on
 #28 (option A). The first test read only the reply's last line, so a
 question followed by its options, or by a note in brackets, did not count:
 #5 measured 16 caught and 47 near misses in 2069 finished turns. The test
 now skips a trailing list and a trailing note first (section 7).
+
+**D6 was decided by the owner on 2026-12-02** (#64). Row 1 first put a
+pane that closed while it worked in ATTENTION. On a real fleet most of
+those are helpers a coordinator closed on purpose (`roost close --force`),
+or a command that ended while its badge was stale, and roost's `closed`
+line does not say why a pane closed. A pane that is gone cannot be
+answered, so its card is history, not something waiting on you. Once roost
+records why a pane closed, a close by `roost close`, or a program that
+ended by itself with status 0, will make no card at all (#69, which waits
+for roost to release that field).
 
 **Point 4 of issue #1 is settled by roost, with no fallback module.** It
 asked what Phase 1 does while roost's Phase 0 was not merged. roost shipped
@@ -277,7 +288,8 @@ Rules:
 Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
 
 - **ATTENTION**: a person is needed now. An open dialog nobody has answered,
-  a failed turn, or a died agent.
+  a failed turn, or an agent that left a shell in its pane (row 2). A pane
+  that closed while it worked (row 1) is in DONE instead (D6).
 - **PINNED**: a card you pinned. Pinning is a Phase 2 write, so in Phase 1
   this column is always empty and is not drawn. ATTENTION wins over PINNED;
   PINNED wins over every other column.
@@ -287,12 +299,14 @@ Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
   dialog, so it is in ATTENTION.
 - **WORKING**: a turn is running. That includes a held pane, and a dialog
   that `roost answer` answered while its tool runs.
-- **DONE**: the turn ended under 30 minutes ago, or you have not read it yet.
-  DONE has three groups, each under its own heading in the column, from
-  section 6: **Landing** (a pull request is open for the branch), **Ready for
-  review** (the branch is ahead of the default branch or the tree has
-  changes, with no pull request), and **Done** (nothing to review, or review
-  state unknown). An empty group is not drawn.
+- **DONE**: the turn ended under 30 minutes ago, or you have not read it yet,
+  or the pane closed while it worked in the last 24 hours (row 1). DONE has
+  four groups, each under its own heading in the column, in this order.
+  Three come from section 6: **Landing** (a pull request is open for the
+  branch), **Ready for review** (the branch is ahead of the default branch
+  or the tree has changes, with no pull request), and **Done** (nothing to
+  review, or review state unknown). The last is **Ended unexpectedly**: the
+  cards of row 1 (D6). An empty group is not drawn.
 
 **The question test** (row 11; changed 2026-12-02 by the user's decision
 on #28). Take the card's end of last reply, from whichever source section 5
@@ -329,7 +343,7 @@ it cannot tell); the reply's question test; the age of `since`; unread.
 
 | # | when | column | chip | reason shown |
 |---|---|---|---|---|
-| 1 | a `closed` event for the pane, `from` is `working`, `blocked` or `error` | ATTENTION | failed | "died: the pane closed while it was <from>" |
+| 1 | a `closed` event for the pane, `from` is `working`, `blocked` or `error` | DONE, group "Ended unexpectedly" (D6) | failed | "died: the pane closed while it was <from>" |
 | 2 | `state` is `working` or `blocked`, and the pane's `command` is a shell, at two `status` reads in a row | ATTENTION | failed | "died: the agent left and a shell has the pane" |
 | 3 | `state` is `error` | ATTENTION | failed | the error reason (section 5) |
 | 4 | `state` is `working` or `blocked`, the harness is Claude Code, and the transcript's newest records are Claude Code's own interrupt records, written after `since` | IDLE | interrupted | "stopped by you" |
@@ -350,14 +364,18 @@ it cannot tell); the reply's question test; the age of `since`; unread.
 
 Notes on the rows:
 
-- **Row 1** keeps the card after the pane is gone. It is dismissed per
-  browser session: opening it or marking it read removes it for that
-  browser, and after 24 hours it is gone for every browser. A died card is
-  unread on a browser's first load (the one exception to section 8's first
-  load rule). The board finds these from the `roost events` log when it
-  starts (section 9), so a restart of the board does not lose them. A pane
-  that a person closes on purpose while it works (`roost close --force`)
-  also shows here; that turn was lost, so one look is worth it.
+- **Row 1** keeps the card after the pane is gone, last in DONE under
+  "Ended unexpectedly" (D6, owner, 2026-12-02): a pane that is gone cannot
+  be answered, so it does not wait in ATTENTION, and the header's count of
+  agents that need you does not count it. The chip stays `failed`. It is
+  dismissed per browser session: opening it or marking it read removes it
+  for that browser, and after 24 hours it is gone for every browser. A died
+  card is unread on a browser's first load (the one exception to section
+  8's first load rule). The board finds these from the `roost events` log
+  when it starts (section 9), so a restart of the board does not lose them.
+  A pane that a person closes on purpose while it works (`roost close
+  --force`) also shows here, because roost's `closed` line does not yet say
+  why a pane closed (#69); that turn was lost, so one look is worth it.
 - **A `closed` event from `done`, `idle` or `null`** removes the card.
 - **Row 2** waits for two reads in a row because a pane's command can change
   for a moment while a harness starts. `status --json` shows only what is
@@ -549,7 +567,7 @@ them. A value the sources could not give is `null`; the page shows section
 | `project` | string or `null` | project |
 | `branch` | string or `null` | branch |
 | `column` | `"attention"`, `"pinned"`, `"idle"`, `"waiting"`, `"working"` or `"done"` | column |
-| `group` | `"landing"`, `"review"` or `"done"` in DONE; `null` elsewhere | DONE's groups |
+| `group` | `"landing"`, `"review"`, `"done"` or `"ended"` in DONE; `null` elsewhere | DONE's groups (`"ended"`: row 1, D6) |
 | `chip` | `"needs-you"`, `"failed"`, `"working"`, `"background"`, `"waiting"`, `"done"`, `"idle"`, `"interrupted"`, `"unknown"` or `"outside"` | status chip |
 | `reason` | string or `null` | the reason the truth table gives |
 | `since` | integer (epoch seconds) or `null` | since |

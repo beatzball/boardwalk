@@ -62,3 +62,8 @@ the conventions the code will follow.
   lines that name no pane are skipped without a warning, and the board
   still resumes the log after them. The tests now run against roost
   0.16.0 (#63).
+- A card for a pane that closed while its agent worked now goes to the end
+  of DONE, under "Ended unexpectedly", instead of ATTENTION. It still shows
+  as failed and leaves after 24 hours, and the header no longer counts it as
+  needing you. An agent that left a shell in its pane stays in ATTENTION
+  (#64).

@@ -84,6 +84,32 @@ describe('the home page, rendered on the server', () => {
     expect(out).not.toContain('>Done</h3>');
   });
 
+  it('puts a died card last in DONE, under "Ended unexpectedly", and does not count it as needing you (#64)', async () => {
+    const ended = card({
+      key: 'p-end-000-a',
+      name: 'ended-agent',
+      column: 'done',
+      group: 'ended',
+      chip: 'failed',
+      reason: 'died: the pane closed while it was working',
+      order: ['work', 0, 3],
+    });
+    const out = await renderPage(board({ cards: [...threeCards(), ended] }));
+    expect(columnOfEach(out, ['ended-agent'])).toEqual({ 'ended-agent': 'Done' });
+    // Without Lit's markers, which split every bound text.
+    const plain = out.replace(/<!--[^]*?-->/g, '');
+    const doneHeading = plain.indexOf('<h3>Done</h3>');
+    const endedHeading = plain.indexOf('<h3>Ended unexpectedly</h3>');
+    expect(doneHeading).toBeGreaterThan(-1);
+    expect(endedHeading).toBeGreaterThan(doneHeading);
+    expect(plain.indexOf('>ended-agent<')).toBeGreaterThan(endedHeading);
+    // The group's list is named after its heading, for a screen reader.
+    expect(plain).toMatch(/<div class="cards" role="group" aria-label="Ended unexpectedly"/);
+    // Four agents, and only the blocked one needs you.
+    const summary = plain.match(/<p class="summary">([^]*?)<\/p>/)?.[1]?.replace(/\s+/g, ' ').trim();
+    expect(summary).toBe('4 agents, 1 needs you');
+  });
+
   it('marks the card and column for the stylesheet: its chip, and ATTENTION when filled', async () => {
     const out = await renderPage(board({ cards: threeCards() }));
     expect(out).toMatch(/<bw-card[^>]* chip="needs-you"/);

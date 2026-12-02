@@ -31,6 +31,7 @@ export const GROUP_LABEL: Record<Group, string> = {
   landing: 'Landing',
   review: 'Ready for review',
   done: 'Done',
+  ended: 'Ended unexpectedly',
 };
 
 export const CHIP_LABEL: Record<Chip, string> = {
