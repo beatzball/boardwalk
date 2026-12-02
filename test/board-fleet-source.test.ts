@@ -193,6 +193,22 @@ describe('following the event log (step 2)', () => {
     expect(summarised).toHaveLength(2);
   });
 
+  it('follows from after a fan-out line with no pane, and such a line changes nothing and reads nothing (issue #63)', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    // A log whose last line was unused: the reader gives that line's cursor.
+    reader.log = { ok: true, lines: [], cursor: 'c-fanout-new', skipped: 0, warnings: [] };
+    const s = started();
+    await s.ready();
+    expect(reader.follow.since).toBe('c-fanout-new');
+    const changes = listen(s);
+    const before = reader.reads;
+    reader.follow.onUnused?.('c-fanout-finish');
+    await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS - 1);
+    expect(changes).toEqual([]);
+    expect(reader.reads).toBe(before);
+    expect(s.snapshot({ session: null }).warnings).toEqual([]);
+  });
+
   it('reads status at once for a line about a pane it does not know', async () => {
     reader.answers = [snapshot([recordedPane('%1')])];
     const s = started();

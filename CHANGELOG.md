@@ -57,3 +57,8 @@ the conventions the code will follow.
   at the top and still draws the board. Everything that shows chat text or
   a path carries the `sensitive` class. Not yet: unread marks (#57) and
   review state, from git and pull requests (#58).
+- A fan-out (`roost fanout`, roost 0.16.0) no longer puts "roost events gave
+  N line(s) this board cannot read" at the top of the board. The fan-out
+  lines that name no pane are skipped without a warning, and the board
+  still resumes the log after them. The tests now run against roost
+  0.16.0 (#63).

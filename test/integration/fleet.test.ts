@@ -148,6 +148,55 @@ describe('the fleet reader on a throwaway roost server', () => {
     }
   });
 
+  it('reads and follows a fan-out without a warning, and resumes after its last line (roost 0.16.0, issue #63)', async () => {
+    const start = await reader.readEventLog();
+    expect(start.ok).toBe(true);
+    if (!start.ok) return;
+    const seen: string[] = [];
+    const unused: string[] = [];
+    const unreadable: string[] = [];
+    const follow = reader.followEvents({
+      since: start.cursor,
+      onLine: (e) => seen.push(`${e.event} ${e.pane}`),
+      onUnused: (cursor) => unused.push(cursor),
+      onSkip: (line) => unreadable.push(line),
+      onEnd: () => undefined,
+    });
+    let id = '';
+    try {
+      const task = path.join(server.dir, 'fanout-task.md');
+      writeFileSync(task, 'A task.\n');
+      const made = await server.roost(['fanout', 'new', '--cwd', path.join(server.dir, 'work')]);
+      expect(made).toMatchObject({ code: 0 });
+      id = made.stdout.trim();
+      // `--no-prompt`: a plain shell takes no first prompt, and is the worker.
+      const added = await server.roost(['fanout', 'add', '--no-prompt', id, 'one', task, '/bin/sh']);
+      expect(added).toMatchObject({ code: 0 });
+      const worker = added.stdout.trim();
+      expect((await server.roost(['fanout', 'done', id, 'one'])).code).toBe(0);
+      expect((await server.roost(['fanout', 'wait', id, '30'])).code).toBe(0);
+      // fanout-new and fanout-finish name no pane: their cursors come, and nothing else.
+      await waitFor(() => (unused.length >= 2 && seen.includes(`fanout-done ${worker}`) ? true : undefined), {
+        what: 'the follow to give the fan-out lines',
+      });
+      expect(seen).toEqual([`fanout-add ${worker}`, `fanout-done ${worker}`]);
+      expect(unused).toHaveLength(2);
+      expect(unreadable).toEqual([]);
+    } finally {
+      follow.stop();
+      if (id) await server.roost(['fanout', 'forget', id]);
+    }
+
+    const log = await reader.readEventLog();
+    expect(log).toMatchObject({ ok: true, skipped: 0, warnings: [] });
+    if (!log.ok) return;
+    // The last line is fanout-finish. It is not a line for a pane, but the
+    // cursor is its, and roost takes that cursor back: nothing comes after it.
+    expect(log.cursor).toBe(unused[1]);
+    expect(log.lines.some((e) => e.cursor === log.cursor)).toBe(false);
+    expect(await reader.readEventLog(log.cursor)).toMatchObject({ ok: true, lines: [], skipped: 0, warnings: [] });
+  });
+
   it('reads a recorded reply', async () => {
     const replies = await server.spawnAgent({ name: 'replies' });
     await replies.working();
