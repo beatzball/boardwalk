@@ -111,3 +111,10 @@ the conventions the code will follow.
   server; the live feed still carries every card. Opening a card and going
   back to the board keeps the filter, and with every session hidden the
   board says that no session is shown.
+- An agent that runs a long shell command, or that a script started, no
+  longer shows in ATTENTION as "died" while it works. tmux names such a pane
+  after the shell, so the board now also looks for the agent's own process
+  under the pane, with one `ps` per read. Only a shell with no agent
+  process under it, at two reads in a row, is died. The roost#315 note now
+  shows only when Claude Code runs on the pane, not on every pane that
+  `codex exec` started (#93).

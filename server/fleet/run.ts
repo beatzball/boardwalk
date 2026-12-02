@@ -1,7 +1,7 @@
 /**
  * Run one child process for the fleet reader, with a timeout and an output cap.
  *
- * Every call the board makes to roost, tmux or claude goes through here, so
+ * Every call the board makes to roost, tmux, claude or ps goes through here, so
  * the limits the card spec sets (section 3) live in one place: a call that
  * runs past its timeout, or prints past the cap, is killed and counts as
  * failed. Nothing here throws: the caller reads `outcome`.
@@ -23,6 +23,7 @@ export const TIMEOUTS: Timeouts = {
   read: 5_000,
   options: 5_000,
   claudeAgents: 10_000,
+  ps: 5_000,
 };
 
 export interface Timeouts {
@@ -36,6 +37,8 @@ export interface Timeouts {
   options: number;
   /** `claude agents --json`. */
   claudeAgents: number;
+  /** `ps`, for row 2's process check (processes.ts). */
+  ps: number;
 }
 
 /**

@@ -53,8 +53,8 @@ export interface PaneFacts {
   blockedReason: string | null;
   /** `reason` of the pane's last line to `error`. */
   errorReason: string | null;
-  /** How many good status reads in a row found a shell in the pane (row 2). */
-  shellReads: number;
+  /** How many good status reads in a row found the agent gone from the pane (row 2; `agentLeft`). */
+  leftReads: number;
   /** The transcript summary, for Claude Code and Codex. */
   summary: TranscriptSummary | null;
   /** roost's recorded reply, for a harness whose transcript the board does not read. */
@@ -100,6 +100,18 @@ export function paneKey(pane: Pick<FleetPane, 'roostId' | 'id'>): string {
   return pane.roostId ?? `tmp:${pane.id}`;
 }
 
+/**
+ * What one status read says for row 2: a shell has the pane, and no harness
+ * process is alive in the pane's process tree. A harness that runs a shell
+ * command in the foreground, or a script that runs a harness, also shows a
+ * shell, so the shell alone does not prove the agent left (issue #93). When
+ * the process check could not run (`agentsAlive` is `null`), the shell is all
+ * the evidence there is, and it decides, as before the check.
+ */
+export function agentLeft(pane: Pick<FleetPane, 'shell' | 'agentsAlive'>): boolean {
+  return pane.shell && (pane.agentsAlive === null || pane.agentsAlive.length === 0);
+}
+
 /** Facts for a pane just read, with nothing from an event line yet. */
 export function freshFacts(pane: FleetPane): PaneFacts {
   return {
@@ -112,7 +124,7 @@ export function freshFacts(pane: FleetPane): PaneFacts {
     turn: null,
     blockedReason: null,
     errorReason: null,
-    shellReads: pane.shell ? 1 : 0,
+    leftReads: agentLeft(pane) ? 1 : 0,
     summary: null,
     roostReply: null,
   };
@@ -134,7 +146,7 @@ export function place(f: PaneFacts, nowMs: number): Place {
   const told = s && !s.problem ? s.turn : null;
   const running = state === 'working' || state === 'blocked';
 
-  if (running && pane.shell && f.shellReads >= 2) {
+  if (running && agentLeft(pane) && f.leftReads >= 2) {
     return row(2, 'attention', 'failed', 'died: the agent left and a shell has the pane');
   }
   if (state === 'error') return row(3, 'attention', 'failed', errorReason(f));
@@ -260,6 +272,21 @@ const NOTE_315 =
   'roost names this pane codex because of a `codex exec` it ran; the real agent may be Claude Code (roost#315)';
 
 /**
+ * Whether roost#315's note fits (section 5, "Known errors in the sources"):
+ * roost says codex, the transcript says `codex exec` started it, and Claude
+ * Code runs on the pane. A pane that really runs Codex, from a script that
+ * runs `codex exec` for one, gets no note (issue #93). Claude Code is on the
+ * pane when its process is alive in the pane's process tree; when the process
+ * check could not run, when tmux names the pane after Claude Code.
+ */
+function note315(f: PaneFacts, harness: string | null): boolean {
+  if (harness !== 'codex' || f.summary?.source !== 'exec') return false;
+  const { agentsAlive, command } = f.pane;
+  if (agentsAlive !== null) return agentsAlive.includes('claude');
+  return command === 'claude' || VERSION_COMMAND.test(command);
+}
+
+/**
  * One pane's card. `project` is the repository's main checkout folder name
  * from git (section 5), or `null` until git has answered.
  */
@@ -292,7 +319,7 @@ export function paneCard(f: PaneFacts, nowMs: number, home: string, project: str
     background: f.background,
     review: null,
     unread: false,
-    notes: harness === 'codex' && s?.source === 'exec' ? [NOTE_315] : [],
+    notes: note315(f, harness) ? [NOTE_315] : [],
     order: [pane.session, pane.window, pane.index],
   };
 }

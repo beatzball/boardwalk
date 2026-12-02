@@ -73,16 +73,31 @@ describe('the truth table (card spec, section 7), read from the top', () => {
     expect(model.cards(NOW)).toEqual([]);
   });
 
-  it('row 2: working with a shell in the pane at two status reads in a row is died', () => {
-    const shell = { command: 'bash', shell: true, state: 'working' };
-    expect(at(facts(shell, { shellReads: 2 }))).toMatchObject({
+  it('row 2: working with a shell in the pane and no harness under it, at two status reads in a row, is died', () => {
+    const shell = { command: 'bash', shell: true, state: 'working', agentsAlive: [] };
+    expect(at(facts(shell, { leftReads: 2 }))).toMatchObject({
       row: 2,
       column: 'attention',
       chip: 'failed',
       reason: 'died: the agent left and a shell has the pane',
     });
+    expect(at(facts({ ...shell, state: 'blocked' }, { leftReads: 2 })).row).toBe(2);
     // One read is not enough: a harness that starts can show its shell for a moment.
-    expect(at(facts(shell, { shellReads: 1 })).row).toBe(10);
+    expect(at(facts(shell, { leftReads: 1 })).row).toBe(10);
+  });
+
+  it('row 2, the other way: a shell in the pane with a harness alive under it is working (#93)', () => {
+    // Codex running a tool call as `/bin/zsh -lc …`, or a script that runs
+    // `codex exec`: tmux names the shell, and the agent is alive.
+    const busy = { command: 'zsh', shell: true, state: 'working', agentsAlive: ['codex'] };
+    expect(at(facts(busy, { leftReads: 0 }))).toMatchObject({ row: 10, column: 'working', chip: 'working' });
+    // The process check decides at this read, whatever the count says.
+    expect(at(facts(busy, { leftReads: 5 })).row).toBe(10);
+  });
+
+  it('row 2, with no process check: the shell alone decides, as before #93', () => {
+    const shell = { command: 'bash', shell: true, state: 'working', agentsAlive: null };
+    expect(at(facts(shell, { leftReads: 2 })).row).toBe(2);
   });
 
   it('row 3: error, with the reason from the pane option, then the event line', () => {
@@ -298,10 +313,20 @@ describe('the card fields (card spec, section 5)', () => {
     expect(JSON.stringify(card(facts({}, { summary: over })))).not.toContain('.jsonl');
   });
 
-  it('notes roost#315 on a codex pane whose transcript says it was started by `codex exec`', () => {
+  it('notes roost#315 on a codex pane started by `codex exec` when Claude Code runs on the pane', () => {
     const exec = { ...over, harness: 'codex' as const, source: 'exec' };
-    expect(card(facts({ harness: 'codex' }, { summary: exec })).notes[0]).toContain('roost#315');
+    // Claude Code alive in the pane's process tree: it ran the `codex exec`.
+    expect(card(facts({ harness: 'codex', agentsAlive: ['claude', 'codex'] }, { summary: exec })).notes[0]).toContain('roost#315');
+    // No process check: tmux naming the pane after Claude Code is the evidence.
+    expect(card(facts({ harness: 'codex', command: '2.1.334', agentsAlive: null }, { summary: exec })).notes[0]).toContain('roost#315');
     expect(card(facts({}, { summary: over })).notes).toEqual([]);
+  });
+
+  it('gives no roost#315 note to a pane that really runs Codex (#93)', () => {
+    const exec = { ...over, harness: 'codex' as const, source: 'exec' };
+    // A script that runs `codex exec`: only Codex is alive under the pane.
+    expect(card(facts({ harness: 'codex', command: 'zsh', shell: true, agentsAlive: ['codex'] }, { summary: exec })).notes).toEqual([]);
+    expect(card(facts({ harness: 'codex', command: 'codex', agentsAlive: null }, { summary: exec })).notes).toEqual([]);
   });
 
   it("keeps roost's layout order", () => {

@@ -19,11 +19,14 @@ import type { TranscriptSummary } from '../../server/transcript/index.js';
 const ROOST = fileURLToPath(new URL('../fixtures/roost/', import.meta.url));
 const TRANSCRIPTS = fileURLToPath(new URL('../fixtures/transcripts/', import.meta.url));
 
-/** The cards of the recorded document, as the fleet reader gives them, with no pane options. */
+/**
+ * The cards of the recorded document, as the fleet reader gives them, with no
+ * pane options and no process check (`agentsAlive` is `null`).
+ */
 export function recordedPanes(): FleetPane[] {
   const doc = parseStatus(readFileSync(join(ROOST, 'status-fleet.json'), 'utf8'));
   if (!doc.ok) throw new Error(doc.why);
-  return doc.panes.map(({ statusBackground, ...p }) => ({ ...p, background: statusBackground, options: null }));
+  return doc.panes.map(({ statusBackground, ...p }) => ({ ...p, background: statusBackground, agentsAlive: null, options: null }));
 }
 
 /** One recorded pane by `%N`, with fields changed. */
@@ -34,7 +37,7 @@ export function recordedPane(id: string, fields: Partial<FleetPane> = {}): Fleet
 }
 
 export function options(fields: Partial<PaneOptions> = {}): PaneOptions {
-  return { blockedOn: null, errorReason: null, backgroundRecord: null, ...fields };
+  return { blockedOn: null, errorReason: null, backgroundRecord: null, pid: null, ...fields };
 }
 
 /** The facts of a pane just read, with fields changed. `%1` is a Claude Code pane that is working. */

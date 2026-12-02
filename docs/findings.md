@@ -422,3 +422,47 @@ because there is no reply file yet. The graph reads the sender field from
 the boot-scoped record in that gap. The live browser test holds the
 receiver in WORKING until the link appears, then finishes the turn and
 checks the return pulse.
+
+## Row 2 on the live fleet (issue #93)
+
+Measured 2026-12-02 on roost 0.17.0, tmux 3.6, Claude Code 2.1.332 to
+2.1.334, codex-cli 0.171.0 and Node 24.22.1, on macOS 26.3. Read-only:
+`roost status --json`, one `tmux -L roost list-panes -a -F '#{pane_id}
+#{pane_pid}'` and one `ps -A -o pid=,ppid=,comm=` about every 7 s, for 18
+minutes (158 reads), on a fleet of 75 to 85 panes. Only counts and pane
+numbers were kept; no command line was read.
+
+- **The old row 2 fired on 3 panes, and every one was alive.** A pane
+  counted when its `command` was a shell and its `state` was `working` or
+  `blocked` at two reads in a row, which is row 2 before #93. All 3 were
+  Codex panes whose `command` was `bash`, with a `codex` process alive
+  below the pane's shell at every read where the old row 2 fired (46 reads
+  in all; one pane for 30 reads in a row, about 3.5 minutes). None had no
+  harness under it. So every pane the old row 2 called died in that window
+  was a working agent, and the new check keeps each in WORKING. 18 minutes
+  is a short window; the share, not the count, is the finding.
+- **A Claude Code pane's own process is Claude Code.** Of the 56 Claude
+  Code panes in one read, 53 had Claude Code as the pane's process
+  (`#{pane_pid}`) itself, not below a shell: roost starts it as the pane's
+  command. So the check counts the pane's own process, not only those
+  below it. The other 3, and 1 Codex pane, ran under `zsh`.
+- **`ps` and tmux name Claude Code differently on macOS.** `ps -o comm`
+  shows the program as it was started (`claude`), while tmux shows the
+  binary's own name, the version (`2.1.334`). The check takes either.
+- **The cost of the `ps` read.** About 1,600 processes and 155 KiB of
+  output. Median 83 ms, slowest 583 ms over the sampled reads on a loaded
+  machine. It runs beside `status --json`, which takes 0.7 to 1.2 s, so a
+  read takes no longer.
+
+On Ubuntu 24.04 (the test image, procps `ps`, Node 24), measured the same
+day:
+
+- **Node's `process.title` sets the name `ps` shows.** A Node process that
+  sets `process.title = 'claude'` shows as `claude` in `ps -o comm` and in
+  `/proc/<pid>/comm` on Linux, and as `claude` in `ps -o comm` on macOS. The
+  fake agent uses this to stand in for a harness (`processName` in
+  `test/lib/roost-server.ts`).
+- **procps cuts `ps` lines to `COLUMNS`.** With `COLUMNS=8`, `sleep` showed
+  as `slee`; with `-ww` it showed whole. macOS `ps` did not cut a piped
+  line at `COLUMNS=8`, and takes `-ww` too. The board runs
+  `ps -ww -A -o pid=,ppid=,comm=`.

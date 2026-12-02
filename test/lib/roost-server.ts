@@ -243,6 +243,12 @@ export interface SpawnAgentOptions {
    * test makes another.
    */
   tmuxSession?: string;
+  /**
+   * The name the agent's process shows to `ps`, as a real harness's does
+   * (`claude`). Default: none, so it shows as `node`, which the board's
+   * process check (truth table row 2) does not count as a harness.
+   */
+  processName?: string;
 }
 
 let agentCount = 0;
@@ -315,6 +321,9 @@ export class RoostServer {
   /** Start a fake agent in a new window. Resolves once it has identified. */
   async spawnAgent(opts: SpawnAgentOptions): Promise<FakeAgent> {
     if (!/^[A-Za-z0-9-]{1,40}$/.test(opts.name)) throw new Error(`bad agent name: ${opts.name}`);
+    if (opts.processName !== undefined && !/^[A-Za-z0-9.-]{1,15}$/.test(opts.processName)) {
+      throw new Error(`bad process name: ${opts.processName}`);
+    }
     agentCount += 1;
     const harness = opts.harness ?? 'claude';
     // UUID-shaped, as Claude Code's are, with the run token as its last
@@ -340,6 +349,7 @@ export class RoostServer {
         harness,
         transcript,
         acceptPrompts: opts.acceptPrompts,
+        processName: opts.processName ?? null,
       }),
     );
     writeFileSync(path.join(agentDir, 'commands'), '');
@@ -682,6 +692,23 @@ export class FakeAgent {
         return p && /^(sh|bash|dash|zsh|fish)$/.test(p.command) ? p : undefined;
       },
       { what: `a shell to take ${this.name}'s pane back` },
+    );
+  }
+
+  /**
+   * The agent runs a shell command in the foreground for `seconds`, as a
+   * harness runs a tool call, and stays alive above it: tmux names the pane
+   * after the shell, and the badge stays as it was. Resolves once
+   * `status --json` shows the shell.
+   */
+  async foreground(seconds: number): Promise<StatusPane> {
+    await this.run(`foreground ${seconds}`);
+    return waitFor(
+      async () => {
+        const p = await this.status();
+        return p && /^(sh|bash|dash|zsh|fish)$/.test(p.command) ? p : undefined;
+      },
+      { what: `a shell to run in the foreground of ${this.name}'s pane` },
     );
   }
 

@@ -30,16 +30,26 @@
 //                                keys replace the payload's
 //   transcript FIXTURE           append test/fixtures/transcripts/FIXTURE to
 //                                the transcript
+//   foreground SECONDS           run a shell command for SECONDS in the
+//                                foreground of the pane's terminal, as a
+//                                harness runs a tool call, and go on reading
+//                                commands meanwhile: tmux names the pane after
+//                                that shell while this agent is alive
 //   die                          exit; the shell under the agent keeps the pane
 //   exit                         exit 99; the pane closes
 //
 // In FIXTURE files, {{session_id}}, {{cwd}}, {{transcript}} and {{now}} (an
 // ISO time) are filled in, JSON-escaped.
 //
+// With `processName` in its config, the agent's process shows to `ps` under
+// that name (`claude`), as a real harness's does, so the board's process
+// check (server/fleet/processes.ts) finds a harness alive in the pane. Without
+// it the process is `node`, which is no harness.
+//
 // It never outlives its run: it exits when its pane's shell goes (its parent
 // changes), when AGENT_DIR is removed, on SIGHUP or SIGTERM, and after an
 // hour in any case.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -49,6 +59,10 @@ if (!dir) {
   process.exit(2);
 }
 const config = JSON.parse(readFileSync(path.join(dir, 'config.json'), 'utf8'));
+// Before anything else, so no read of the process table sees `node` after
+// the agent has started. On macOS `ps` shows argv[0], which this rewrites;
+// on Linux Node also sets the process's name, which `ps` shows.
+if (config.processName) process.title = config.processName;
 const commandsFile = path.join(dir, 'commands');
 const doneFile = path.join(dir, 'done');
 const parent = process.ppid;
@@ -125,6 +139,23 @@ const verbs = {
   transcript(rest) {
     const body = fill(readFileSync(path.join(config.fixtures, 'transcripts', rest), 'utf8'));
     appendFileSync(config.transcript, body.endsWith('\n') ? body : `${body}\n`);
+  },
+  foreground(rest) {
+    if (!/^[1-9][0-9]{0,3}$/.test(rest)) throw new Error('usage: foreground SECONDS');
+    // An agent that reads the terminal would be stopped (SIGTTIN) while the
+    // shell holds it, so the two do not mix.
+    if (config.acceptPrompts) throw new Error('foreground cannot run in an agent that accepts prompts');
+    // `set -m` runs the inner shell as its own process group and hands it the
+    // terminal, so tmux names the pane after it: `sh`, as it names a shell
+    // that Codex runs a tool call in. The outer shell gives the terminal back
+    // to this agent's group when the command ends. The trailing `:` keeps a
+    // shell from replacing itself with its last command. Not waited for: the
+    // agent goes on reading commands, as a harness goes on running. It needs
+    // the terminal on its own descriptors, so stdio is inherited.
+    const child = spawn('/bin/sh', ['-c', 'set -m; /bin/sh -c "sleep $1; :"; :', 'foreground', rest], {
+      stdio: 'inherit',
+    });
+    child.on('error', () => undefined);
   },
 };
 

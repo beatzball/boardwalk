@@ -12,8 +12,8 @@
  */
 import type { Dialog, DialogAnswer, FleetPane, KnownState } from './types.js';
 
-/** A pane of the document, before its options are joined in. */
-export type StatusPane = Omit<FleetPane, 'options' | 'background'> & {
+/** A pane of the document, before its options and its process check are joined in. */
+export type StatusPane = Omit<FleetPane, 'options' | 'background' | 'agentsAlive'> & {
   /** `background` as `status --json` gives it: a count, or `null`. */
   statusBackground: number | null;
 };

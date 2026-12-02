@@ -1,6 +1,7 @@
 /**
- * One read of the fleet: `roost status --json`, the pane options, and the
- * sessions outside roost, joined into a `FleetSnapshot`.
+ * One read of the fleet: `roost status --json`, the pane options, the
+ * process table, and the sessions outside roost, joined into a
+ * `FleetSnapshot`.
  *
  * A reader keeps three things between reads, and only these, because the
  * card spec asks for them (sections 3 and 9):
@@ -19,6 +20,7 @@
 import { readEventLog as readEventLogOf, followEvents as followEventsOf, type Follow, type FollowOptions, type PaneLessFanout } from './events.js';
 import { backgroundOf, optionsFormat, parseOptions } from './options.js';
 import { findOnPath, outsideOf, parseAgents } from './outside.js';
+import { harnessesUnder, parsePs, PS_ARGS, type ProcessTable } from './processes.js';
 import { readReply as readReplyOf, type ReplyOptions } from './reply.js';
 import { describeFailure, runChild, TIMEOUTS, type Timeouts } from './run.js';
 import { isCardPane, layoutOrder, parseStatus, type StatusPane } from './status.js';
@@ -37,6 +39,13 @@ export interface FleetReaderOptions {
   outsideEveryMs?: number;
   /** The timeouts of spec section 3, for a test that cannot wait 10 s. */
   timeouts?: Partial<Timeouts>;
+  /**
+   * Whether to read the process table for row 2 (processes.ts). Default
+   * true. Off, `ps` never runs and every pane's `agentsAlive` is `null`, so
+   * row 2 falls back to the shell alone: the planted control of the row 2
+   * test (issue #93).
+   */
+  processCheck?: boolean;
 }
 
 export interface FleetReader {
@@ -63,6 +72,7 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
   const now = config.now ?? Date.now;
   const outsideEvery = config.outsideEveryMs ?? OUTSIDE_EVERY_MS;
   const timeouts: Timeouts = { ...TIMEOUTS, ...config.timeouts };
+  const processCheck = config.processCheck ?? true;
 
   let lastStatus: StatusGood | null = null;
   /** The last good options, by stable ID and `%N` together, so a `%N` reused after a restart takes nothing from another pane. */
@@ -87,11 +97,23 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
     // `claude agents` runs beside the status read, not after it, so its
     // 0.6 s every 30 s does not lengthen the read the board waits on.
     const outsideDone = refreshOutside();
-    const [status, options] = await Promise.all([
+    // `ps` runs beside the status read too, once per read and never per
+    // pane: about 0.1 s for 1,600 processes, inside the status read's 0.7 to
+    // 1.2 s (docs/findings.md, "Row 2 on the live fleet").
+    const [status, options, ps] = await Promise.all([
       runChild(target.roost, ['status', '--json'], { env: target.env, timeoutMs: timeouts.status }),
       runChild('tmux', [target.flag, target.socket, 'list-panes', '-a', '-F', fmt.format], { env: target.env, timeoutMs: timeouts.options }),
+      processCheck ? runChild('ps', PS_ARGS, { env: target.env, timeoutMs: timeouts.ps }) : null,
     ]);
     const warnings: FleetWarning[] = [];
+    let table: ProcessTable | null = null;
+    if (ps && ps.outcome === 'ok') table = parsePs(ps.stdout);
+    else if (ps) {
+      warnings.push({
+        code: 'read-failed',
+        text: `${describeFailure('ps', ps, timeouts.ps)}, so a shell in a working pane is read as its agent having left`,
+      });
+    }
 
     let ok = false;
     if (status.outcome !== 'ok') {
@@ -117,7 +139,7 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
         lastStatus = {
           at: startedAt,
           running: true,
-          panes: doc.panes.map((p) => toFleetPane(p, byId(p))).filter(isCardPane).sort(layoutOrder),
+          panes: doc.panes.map((p) => toFleetPane(p, byId(p), table)).filter(isCardPane).sort(layoutOrder),
           ids: Object.fromEntries(doc.panes.map((p) => [p.id, p.roostId])),
           sessionIds: doc.panes.map((p) => p.sessionId).filter((s): s is string => s !== null),
         };
@@ -252,13 +274,17 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
   };
 }
 
-function toFleetPane(p: StatusPane, options: PaneOptions | null): FleetPane {
+function toFleetPane(p: StatusPane, options: PaneOptions | null, table: ProcessTable | null): FleetPane {
   const { statusBackground, ...rest } = p;
+  // A pid kept from the last good options read is still this pane's: the
+  // options join keys on the stable ID and `%N` together.
+  const pid = options?.pid ?? null;
   return {
     ...rest,
     // roost's count wins when it gives one; the option adds the hold with
     // no count (`?`), which `status --json` gives as null.
     background: statusBackground ?? backgroundOf(p.state, p.since, options?.backgroundRecord ?? null),
+    agentsAlive: table && pid !== null ? harnessesUnder(table, pid) : null,
     options,
   };
 }

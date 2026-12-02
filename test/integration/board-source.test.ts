@@ -14,6 +14,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Card } from '../../board/card.js';
 import { createFleetSource, type FleetSource } from '../../server/board/fleet-source.js';
+import { FleetModel } from '../../server/board/model.js';
 import { gitProject } from '../../server/board/project.js';
 import type { BoardChange } from '../../server/board/source.js';
 import { createFleetReader } from '../../server/fleet/index.js';
@@ -113,6 +114,51 @@ describe('the model against a real roost', () => {
       limitMs: 15_000,
     });
     expect(died).toMatchObject({ column: 'done', group: 'ended', reason: 'died: the pane closed while it was working' });
+  });
+});
+
+describe('row 2 against real process trees (#93)', () => {
+  const DIED = 'died: the agent left and a shell has the pane';
+  const SHELL = /^(sh|bash|dash|zsh|fish)$/;
+
+  /**
+   * Read `status` `reads` times in a row into a model of its own, as the
+   * source does at each status read, and give the agent's card after the
+   * last. A model of its own, so the count of reads is this test's alone.
+   */
+  async function cardAfterReads(agent: FakeAgent, reads: number, processCheck = true): Promise<Card | undefined> {
+    const reader = createFleetReader({ env, processCheck });
+    const model = new FleetModel(server.dir);
+    for (let i = 0; i < reads; i += 1) {
+      const snap = await reader.read();
+      expect(snap.ok).toBe(true);
+      // Each read must see the shell, or the test proves nothing.
+      expect(snap.panes.find((p) => p.id === agent.pane)?.command).toMatch(SHELL);
+      model.applySnapshot(snap);
+    }
+    return model.cards(Date.now()).find((c) => c.pane?.id === agent.pane);
+  }
+
+  it('keeps an agent that runs a long shell command in the foreground in WORKING', async () => {
+    const agent = await server.spawnAgent({ name: 'long-command', processName: 'claude' });
+    await agent.working();
+    const pane = await agent.foreground(120);
+    expect(pane.state).toBe('working');
+    const snap = await createFleetReader({ env }).read();
+    expect(snap.panes.find((p) => p.id === agent.pane)).toMatchObject({ shell: true, agentsAlive: ['claude'] });
+    // Three reads in a row with the shell in the pane, where row 2 needs two.
+    expect(await cardAfterReads(agent, 3)).toMatchObject({ column: 'working', chip: 'working', reason: null });
+
+    // The planted control: the same pane, with the process check off, is
+    // died. So the check, and nothing else, keeps the card above in WORKING.
+    expect(await cardAfterReads(agent, 2, false)).toMatchObject({ column: 'attention', chip: 'failed', reason: DIED });
+  });
+
+  it('marks an agent that exits and leaves its shell as died', async () => {
+    const agent = await server.spawnAgent({ name: 'left-agent', processName: 'claude' });
+    await agent.working();
+    await agent.die();
+    expect(await cardAfterReads(agent, 2)).toMatchObject({ column: 'attention', chip: 'failed', reason: DIED });
   });
 });
 

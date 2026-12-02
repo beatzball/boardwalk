@@ -2,7 +2,9 @@
  * The pane options `status --json` does not carry (spec section 3):
  * `@roost-blocked-on`, `@roost-error-reason` and `@roost-background`, for
  * every pane in one `tmux "$ROOST_SOCKET_FLAG" "$ROOST_SOCKET" list-panes -a`
- * call. A read: this module never sets an option or sends a key.
+ * call, and in the same call `#{pane_pid}`, the pane's own process, where
+ * row 2's process check starts (processes.ts). A read: this module never
+ * sets an option or sends a key.
  *
  * `@roost-blocked-on` holds what a dialog asks, which can be a command an
  * agent wrote, so it can hold any character, a tab or a newline included.
@@ -27,7 +29,7 @@ export function optionsFormat(): OptionsFormat {
   const open = `<bw-${t}-a>`;
   const sep = `<bw-${t}-b>`;
   const close = `<bw-${t}-z>`;
-  const fields = ['#{pane_id}', '#{@roost-blocked-on}', '#{@roost-error-reason}', '#{@roost-background}'];
+  const fields = ['#{pane_id}', '#{@roost-blocked-on}', '#{@roost-error-reason}', '#{@roost-background}', '#{pane_pid}'];
   return { format: `${open}${fields.join(sep)}${close}`, open, sep, close };
 }
 
@@ -42,13 +44,15 @@ export function parseOptions(stdout: string, f: OptionsFormat): Map<string, Pane
     if (end < 0) break;
     at = end + f.close.length;
     const parts = stdout.slice(start + f.open.length, end).split(f.sep);
-    if (parts.length !== 4) continue;
-    const [id, blockedOn, errorReason, background] = parts as [string, string, string, string];
+    if (parts.length !== 5) continue;
+    const [id, blockedOn, errorReason, background, pid] = parts as [string, string, string, string, string];
     if (!/^%\d+$/.test(id)) continue;
     out.set(id, {
       blockedOn: blockedOn === '' ? null : blockedOn,
       errorReason: errorReason === '' ? null : errorReason,
       backgroundRecord: background === '' ? null : background,
+      // tmux can print it empty once the pane's process has gone.
+      pid: /^[1-9][0-9]*$/.test(pid) && Number.isSafeInteger(Number(pid)) ? Number(pid) : null,
     });
   }
   return out;
