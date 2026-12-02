@@ -177,7 +177,7 @@ feed.
 | field | source, in order of trust | refreshed | shows when unknown |
 |---|---|---|---|
 | key | `roost_id`; `tmp:<%N>`; `s:<sessionId>` (section 4) | every `status` read | never unknown |
-| name | the chat's own title (Claude Code `/rename`, from the transcript); roost `name`; `window_name`; the last folder of the directory | `status` read; transcript change | the pane's `%N` |
+| name | the chat's own title (Claude Code `/rename`, from the transcript); roost `name`, unless it is only a harness's name or the command's (roost names a pane nobody named after its harness); `window_name`; the last folder of the directory | `status` read; transcript change | the pane's `%N` |
 | harness | `status.harness`; the pane `command` (section 2) | `status` read | "unknown harness" |
 | directory | `status.worktree`; the transcript's most recent `cwd` (Claude Code); `status.cwd` | `status` read; transcript change | "directory unknown" |
 | project (for the filter) | the folder name of the repository's main checkout (`git rev-parse --path-format=absolute --git-common-dir`, its parent); else the last folder of the directory | once per directory | "no project" |
@@ -186,7 +186,7 @@ feed.
 | since | `status.since`; `ts` of the pane's last event line | `status` read; each event | nothing shown |
 | turn | `turn` of the pane's last event line | each event | nothing shown |
 | last prompt | the transcript: the last prompt a person or `roost send` gave, a prompt taken mid-turn included, harness-written turns excluded (#5). First 200 characters, and when | transcript change | "not recorded by <harness>" for a harness the board reads no transcript for; else "no prompt yet" |
-| end of last reply | the transcript's last reply text (Claude Code, Codex). For every other harness, `roost read --json --turn N` when turn N ends, or `roost read --json` when `turn` is `null`; only a read with `source: "reply"` and `stale: false` is used. Last 400 characters | transcript change; turn end | "no reply recorded" |
+| end of last reply | the transcript's last reply text (Claude Code, Codex). For every other harness, `roost read --json --turn N` when turn N ends, or `roost read --json` when `turn` is `null` or turn N is not recorded yet; only a read with `source` `"reply"` or `"record"` and `stale: false` is used (a `--turn` read, and a read of a closed pane, answer `"record"`; `"screen"` is never a reply). Last 400 characters | transcript change; turn end | "no reply recorded" |
 | context bar | the transcript's last usage record. The window size where the harness records one (Codex), else from a table by model that #5 measures | transcript change | the token count with no bar; nothing when there is no count |
 | blocked on | `@roost-blocked-on`; the `reason` of the pane's last `blocked` or `blocked_on` event; `dialog.kind` in words; for a question, the options from the transcript's pending tool call | `status` read; each event | "a dialog roost could not name" |
 | error reason | `@roost-error-reason`; the `reason` of the last `error` event; the transcript's API error and its kind (Claude Code) | `status` read; each event | "failed, no reason recorded" |

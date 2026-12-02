@@ -1,0 +1,305 @@
+/**
+ * The board's real card source (server/board/fleet-source.ts) over a stand-in
+ * fleet reader: the model's life (card spec, section 9), when each source is
+ * read, and which recorded replies a card may show. The real reader against
+ * a real roost is test/integration/board-source.test.ts.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FleetSource, STATUS_DOWN_MS, STATUS_EVERY_MS, STATUS_LOG_OFF_MS, usableReply } from '../server/board/fleet-source.js';
+import type { BoardChange } from '../server/board/source.js';
+import type {
+  EventLog,
+  FleetReader,
+  FleetSnapshot,
+  FollowOptions,
+  ReplyRead,
+  ReplyResult,
+} from '../server/fleet/index.js';
+import type { TranscriptSummary } from '../server/transcript/index.js';
+import { event, recordedPane, snapshot } from './lib/fleet-facts.js';
+
+const DOWN: FleetSnapshot = snapshot([], { running: false, warnings: [{ code: 'roost-down', text: 'roost is not running' }] });
+
+class StandInReader implements FleetReader {
+  /** What each `read()` answers, in turn; the last one repeats. */
+  answers: FleetSnapshot[] = [];
+  reads = 0;
+  log: EventLog = { ok: true, lines: [], cursor: null, skipped: 0, warnings: [] };
+  follows: FollowOptions[] = [];
+  stops = 0;
+  replyReads: { pane: string; turn: number | null }[] = [];
+  reply: (pane: string, turn: number | null) => ReplyResult = () => ({ ok: false, warnings: [] });
+
+  read(): Promise<FleetSnapshot> {
+    const i = Math.min(this.reads, this.answers.length - 1);
+    this.reads += 1;
+    return Promise.resolve({ ...this.answers[i]!, startedAt: Date.now() });
+  }
+  readEventLog(): Promise<EventLog> {
+    return Promise.resolve(this.log);
+  }
+  followEvents(opts: FollowOptions) {
+    this.follows.push(opts);
+    return { stop: () => void (this.stops += 1) };
+  }
+  readReply(pane: string, opts?: { turn?: number | null }): Promise<ReplyResult> {
+    const turn = opts?.turn ?? null;
+    this.replyReads.push({ pane, turn });
+    return Promise.resolve(this.reply(pane, turn));
+  }
+  /** The follow running now. */
+  get follow(): FollowOptions {
+    const f = this.follows.at(-1);
+    if (!f) throw new Error('nothing is followed');
+    return f;
+  }
+}
+
+let reader: StandInReader;
+let summarised: string[];
+let stamp: string;
+
+function source(): FleetSource {
+  return new FleetSource({
+    reader,
+    summarise: async (path) => {
+      summarised.push(path);
+      return { problem: 'missing', turn: null } as TranscriptSummary;
+    },
+    fileStamp: async () => stamp,
+    project: async () => null,
+    now: () => Date.now(),
+    home: '/home/u',
+  });
+}
+
+function listen(s: FleetSource): BoardChange[] {
+  const changes: BoardChange[] = [];
+  s.subscribe({ session: null }, (c) => changes.push(c));
+  return changes;
+}
+
+const reply = (fields: Partial<ReplyRead>): ReplyRead => ({
+  pane: '%3',
+  source: 'reply',
+  state: 'done',
+  stale: false,
+  errorReason: null,
+  turn: 2,
+  text: 'Merged the fix.',
+  lossy: false,
+  sentBy: null,
+  final: true,
+  background: null,
+  ...fields,
+});
+
+let running: FleetSource[] = [];
+function started(): FleetSource {
+  const s = source();
+  running.push(s);
+  s.start();
+  return s;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1_796_183_200_000 });
+  reader = new StandInReader();
+  summarised = [];
+  stamp = 'a';
+});
+
+afterEach(() => {
+  for (const s of running) s.stop();
+  running = [];
+  vi.useRealTimers();
+});
+
+describe('the start (step 1)', () => {
+  it('is ready once the board is built, from the status read, the log and the transcripts', async () => {
+    reader.answers = [snapshot([recordedPane('%1'), recordedPane('%3')])];
+    const s = started();
+    await s.ready();
+    expect(s.snapshot({ session: null }).cards.map((c) => c.column).sort()).toEqual(['done', 'working']);
+    expect(summarised).toHaveLength(2);
+    expect(reader.follows).toHaveLength(1);
+  });
+
+  it('with no roost named, says why in words, and reads nothing more', async () => {
+    const text = 'The board does not know which roost server to read: ROOST_SOCKET_FLAG is not set.';
+    reader.answers = [snapshot([], { running: false, warnings: [{ code: 'roost-unset', text }] })];
+    const s = started();
+    await s.ready();
+    expect(s.snapshot({ session: null })).toEqual({ cards: [], warnings: [{ code: 'roost-unset', text }] });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reader.reads).toBe(1);
+    expect(reader.follows).toHaveLength(0);
+  });
+
+  it('with roost not running, an empty board and the warning, then the board once roost runs', async () => {
+    reader.answers = [DOWN];
+    const s = started();
+    await s.ready();
+    expect(s.snapshot({ session: null })).toEqual({ cards: [], warnings: [{ code: 'roost-down', text: 'roost is not running' }] });
+    const changes = listen(s);
+    reader.answers = [DOWN, snapshot([recordedPane('%1')])];
+    await vi.advanceTimersByTimeAsync(STATUS_DOWN_MS);
+    const hello = changes.find((c) => c.t === 'hello');
+    expect(hello).toMatchObject({ t: 'hello', warnings: [] });
+    expect(hello?.t === 'hello' && hello.cards.map((c) => c.key)).toEqual(['p-0t0-ga4-c']);
+    expect(reader.follows).toHaveLength(1);
+  });
+});
+
+describe('following the event log (step 2)', () => {
+  it('sends a card line for an event at once, then reads status 500 ms later, and at most once in 2 s', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    const changes = listen(s);
+    const before = reader.reads;
+    reader.follow.onLine(event({ pane: '%1', from: 'working', to: 'done', ts: Date.now() / 1000 }));
+    expect(changes).toEqual([expect.objectContaining({ t: 'card', card: expect.objectContaining({ column: 'done' }) })]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(reader.reads).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reader.reads).toBe(before + 1);
+    reader.follow.onLine(event({ pane: '%1', from: 'done', to: 'working', ts: Date.now() / 1000 }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reader.reads).toBe(before + 1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reader.reads).toBe(before + 2);
+  });
+
+  it('reads status every 10 s when nothing happens, and sends nothing that did not change', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    const changes = listen(s);
+    const before = reader.reads;
+    await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS);
+    expect(reader.reads).toBe(before + 1);
+    expect(changes).toEqual([]);
+  });
+
+  it('reads a transcript again only when it changed', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS);
+    expect(summarised).toHaveLength(1);
+    stamp = 'b';
+    await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS);
+    expect(summarised).toHaveLength(2);
+  });
+
+  it('reads status at once for a line about a pane it does not know', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    const before = reader.reads;
+    reader.follow.onLine(event({ pane: '%9', to: 'working' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.reads).toBe(before + 1);
+  });
+
+  it('starts again on a line from a new tmux server (step 4)', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    const changes = listen(s);
+    reader.follow.onLine(event({ pane: '%1', to: 'working' }));
+    reader.follow.onLine(event({ pane: '%1', to: 'working', server: '1796199999-1' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changes.some((c) => c.t === 'hello')).toBe(true);
+    expect(reader.follows).toHaveLength(2);
+    expect(reader.stops).toBe(1);
+  });
+});
+
+describe('when the follow ends (step 3)', () => {
+  it('roost stopped: an empty board with the warning, and a status read every 5 s', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    const changes = listen(s);
+    reader.answers = [DOWN];
+    reader.follow.onEnd('server-stopped', [{ code: 'roost-down', text: 'roost is not running' }]);
+    expect(changes).toEqual([{ t: 'hello', cards: [], warnings: [{ code: 'roost-down', text: 'roost is not running' }] }]);
+    const before = reader.reads;
+    await vi.advanceTimersByTimeAsync(STATUS_DOWN_MS);
+    expect(reader.reads).toBe(before + 1);
+  });
+
+  it('the log is off: the warning, and a status read every 2 s', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    const changes = listen(s);
+    const off = { code: 'events-off' as const, text: "roost's event log is off; the board updates every 2 s" };
+    reader.follow.onEnd('log-off', [off]);
+    expect(changes).toEqual([{ t: 'warn', warnings: [off] }]);
+    const before = reader.reads;
+    // One at once, then one every 2 s.
+    await vi.advanceTimersByTimeAsync(STATUS_LOG_OFF_MS * 3);
+    expect(reader.reads).toBe(before + 4);
+  });
+
+  it('the cursor left the log: starts again', async () => {
+    reader.answers = [snapshot([recordedPane('%1')])];
+    const s = started();
+    await s.ready();
+    reader.follow.onEnd('cursor-lost', []);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.follows).toHaveLength(2);
+  });
+});
+
+describe("roost's recorded reply, for a harness whose transcript the board does not read", () => {
+  const opencodeDone = () => snapshot([recordedPane('%3', { harness: 'opencode', transcript: null })]);
+
+  it('is read for the turn that ended, and a "record" source is used', async () => {
+    reader.answers = [opencodeDone()];
+    reader.log = { ok: true, lines: [event({ pane: '%3', to: 'done', turn: 2 })], cursor: 'c', skipped: 0, warnings: [] };
+    reader.reply = (_pane, turn) => (turn === 2 ? { ok: true, reply: reply({ source: 'record' }) } : { ok: false, warnings: [] });
+    const s = started();
+    await s.ready();
+    expect(reader.replyReads).toEqual([{ pane: 'p-ya1-z1f-w', turn: 2 }]);
+    expect(s.snapshot({ session: null }).cards[0]!.reply?.text).toBe('Merged the fix.');
+  });
+
+  it('falls back to the newest reply when that turn is not recorded yet', async () => {
+    reader.answers = [opencodeDone()];
+    reader.log = { ok: true, lines: [event({ pane: '%3', to: 'done', turn: 3 })], cursor: 'c', skipped: 0, warnings: [] };
+    reader.reply = (_pane, turn) => (turn === null ? { ok: true, reply: reply({}) } : { ok: false, warnings: [] });
+    const s = started();
+    await s.ready();
+    expect(reader.replyReads.map((r) => r.turn)).toEqual([3, null]);
+    expect(s.snapshot({ session: null }).cards[0]!.reply?.text).toBe('Merged the fix.');
+  });
+
+  it('is read once per finished turn, not at every status read', async () => {
+    reader.answers = [opencodeDone()];
+    reader.reply = () => ({ ok: true, reply: reply({}) });
+    const s = started();
+    await s.ready();
+    await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS * 2);
+    expect(reader.replyReads).toHaveLength(1);
+    reader.follow.onLine(event({ pane: '%3', from: 'working', to: 'done', ts: Date.now() / 1000, turn: 3 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.replyReads).toHaveLength(2);
+  });
+
+  it('uses only a reply or record that is not stale; the screen is never a reply', () => {
+    expect(usableReply(reply({ source: 'reply' }), 1)?.text).toBe('Merged the fix.');
+    expect(usableReply(reply({ source: 'record' }), 1)?.text).toBe('Merged the fix.');
+    expect(usableReply(reply({ source: 'screen' }), 1)).toBeNull();
+    expect(usableReply(reply({ stale: true }), 1)).toBeNull();
+  });
+
+  it('runs the question test on the whole reply (row 11)', () => {
+    const r = usableReply(reply({ text: 'I fixed it.\n\nShall I push?\n\n- yes\n- no' }), 1);
+    expect(r?.question).toBe('Shall I push?');
+    expect(usableReply(reply({ text: 'Shall I push?', final: false }), 1)?.question).toBeNull();
+  });
+});

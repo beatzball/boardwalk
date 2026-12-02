@@ -44,10 +44,16 @@ the conventions the code will follow.
   build live in roost's state directory for the extension, or `data/` in a
   checkout, never in the installed copy, so `roost ext verify` still matches
   after a run (#9).
-- The home page is now the board (#7): columns of cards, drawn on the server
-  so the first paint is the real board, then kept live by a stream from the
-  server. When the stream drops, the page says when live updates stopped,
-  greys the board and tries again; a hidden tab closes the stream. Sessions
-  outside roost are greyed, warnings show at the top, and everything that
-  shows chat text or a path carries the `sensitive` class. The fleet reader
-  is not plugged in yet, so the board is empty until it is.
+- The home page is now the board (#7): every agent in roost as a card, in
+  the column the card spec's truth table gives it (ATTENTION, IDLE, WAITING,
+  WORKING, DONE), with its last prompt and the end of its last reply. It is
+  drawn on the server, so the first paint is the real board (46 ms at 60
+  cards), and kept live from roost's event log: a state change is on screen
+  within a second. When the stream drops, the page says when live
+  updates stopped, greys the board and tries again; a hidden tab closes the
+  stream. Sessions outside roost are greyed, and a card stays in ATTENTION
+  for a day when its pane closed while it worked. When roost is not
+  running, or the board was not told which roost to read, the page says so
+  at the top and still draws the board. Everything that shows chat text or
+  a path carries the `sensitive` class. Not yet: unread marks (#57) and
+  review state, from git and pull requests (#58).

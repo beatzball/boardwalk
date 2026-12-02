@@ -1,0 +1,175 @@
+/**
+ * The board against a real throwaway roost server (issue #7, "Done when"):
+ * three fake agents, working, blocked and done, each visible in its column;
+ * a state change on screen without a reload, within a second (card spec,
+ * section 9, "Targets"); a planted control that hides the columns and must
+ * fail the check; and, with roost not running or not named, the page draws
+ * the board with the warning, not an error page.
+ *
+ * This file starts its own roost server and boards, so the agents it makes
+ * never show on another file's board. The board gets a stand-in `claude` that
+ * lists no session, so no real Claude Code session is read.
+ */
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type { Browser, Page } from '@playwright/test';
+import { startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
+import { expect, startBoard, test, type StartedBoard } from './fixtures.js';
+import { expectShown } from './visible.js';
+
+const column = (page: Page, name: string) => page.getByRole('region', { name, exact: true, includeHidden: true });
+
+/** A card, found by its name inside one column. */
+const cardIn = (page: Page, columnName: string, cardName: string) =>
+  column(page, columnName).getByRole('article', { name: cardName, exact: true, includeHidden: true });
+
+/** The live marker says the feed's `hello` arrived. */
+const live = (page: Page) => page.locator('bw-board p.live[data-state="live"]');
+
+let server: RoostServer;
+let env: NodeJS.ProcessEnv;
+let board: StartedBoard;
+let working: FakeAgent;
+let blocked: FakeAgent;
+let done: FakeAgent;
+
+test.describe.configure({ mode: 'serial' });
+
+test.beforeAll(async () => {
+  test.setTimeout(120_000);
+  server = await startRoostServer();
+  const bin = path.join(server.dir, 'fake-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "[]"\n');
+  chmodSync(path.join(bin, 'claude'), 0o755);
+  env = { ...server.env, PATH: `${bin}:${server.env.PATH}` };
+
+  working = await server.spawnAgent({ name: 'working-agent' });
+  blocked = await server.spawnAgent({ name: 'blocked-agent' });
+  done = await server.spawnAgent({ name: 'done-agent' });
+  await working.working();
+  await blocked.working();
+  await blocked.blocked('Bash', { command: 'rm -rf build/' });
+  await done.working();
+  await done.done('Finished.');
+  board = await startBoard(server, env);
+});
+
+test.afterAll(async () => {
+  await board?.stop();
+  await server?.stop();
+});
+
+/** A page in a fresh context with the session of board `b`. */
+async function openOn(browser: Browser, b: StartedBoard): Promise<Page> {
+  const context = await browser.newContext();
+  await context.addCookies([{ ...b.session, url: b.url, httpOnly: true, sameSite: 'Strict' }]);
+  return context.newPage();
+}
+
+test('each agent is visible in its column', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await page.goto(board.url);
+  await expectShown(cardIn(page, 'Working', 'working-agent'));
+  await expectShown(cardIn(page, 'Attention', 'blocked-agent'));
+  await expectShown(cardIn(page, 'Done', 'done-agent'));
+  await expect(cardIn(page, 'Attention', 'blocked-agent')).toContainText('rm -rf build/');
+  await expect(cardIn(page, 'Working', 'done-agent')).toHaveCount(0);
+  await page.context().close();
+});
+
+test('a state change shows up without a reload, within a second', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await page.goto(board.url);
+  await expectShown(cardIn(page, 'Done', 'done-agent'));
+  await expect(live(page)).toHaveCount(1);
+  // A mark only this page load has: a reload would lose it.
+  await page.evaluate(() => ((window as unknown as Record<string, unknown>).__sameLoad = true));
+
+  // `roost state working`, run by the agent in its own pane, has returned
+  // (the harness sees the agent's answer within 50 ms).
+  await done.run('working');
+  const t0 = Date.now();
+  // Looked for at every frame, in the page, so the number is the board's
+  // and not the gaps between a locator's retries (100, 250, 500 ms).
+  const seenAt = await page
+    .waitForFunction(
+      (name) => {
+        for (const home of document.querySelectorAll('page-home')) {
+          const col = home.shadowRoot?.querySelector('bw-board')?.shadowRoot?.querySelector('bw-column[column="working"]');
+          for (const card of col?.shadowRoot?.querySelectorAll('bw-card') ?? []) {
+            if ((card as HTMLElement & { card?: { name?: string } }).card?.name === name) return Date.now();
+          }
+        }
+        return false;
+      },
+      'done-agent',
+      { polling: 'raf', timeout: 5_000 },
+    )
+    .then((h) => h.jsonValue() as Promise<number>);
+  const ms = seenAt - t0;
+  process.stderr.write(`live.spec: roost state working to the card visible in WORKING: ${ms} ms\n`);
+  await expectShown(cardIn(page, 'Working', 'done-agent'));
+  await expect(cardIn(page, 'Done', 'done-agent')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__sameLoad)).toBe(true);
+  expect(ms, 'a change on screen within 1 s (card spec, section 9)').toBeLessThan(1_000);
+  await page.context().close();
+});
+
+test('planted control, must fail the check: the columns are hidden', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await page.goto(board.url);
+  await expectShown(cardIn(page, 'Working', 'working-agent'));
+  // Hide the columns the way a broken stylesheet would.
+  await page.evaluate(() => {
+    for (const home of document.querySelectorAll('page-home')) {
+      const columns = home.shadowRoot?.querySelector('bw-board')?.shadowRoot?.querySelector('.columns');
+      if (columns instanceof HTMLElement) columns.style.display = 'none';
+    }
+  });
+  const failure = await expectShown(cardIn(page, 'Working', 'working-agent'), { timeout: 2_000 }).then(
+    () => null,
+    (err: Error) => err,
+  );
+  expect(failure, 'the check passed with the columns hidden').not.toBeNull();
+  expect(failure?.message).toMatch(/toBeVisible/);
+  await page.context().close();
+});
+
+test('with roost not running, the page draws the board and the warning, not an error page', async ({ browser }) => {
+  // A socket path where no server runs: roost answers `running: false`.
+  const nowhere = path.join(server.dir, 'stopped');
+  mkdirSync(nowhere, { recursive: true });
+  const down = await startBoard(server, { ...env, ROOST_SOCKET: path.join(nowhere, 'roost') });
+  try {
+    const page = await openOn(browser, down);
+    const res = await page.goto(down.url);
+    expect(res?.status()).toBe(200);
+    await expectShown(page.getByRole('list', { name: 'Warnings' }).getByText('roost is not running'));
+    await expectShown(column(page, 'Attention'));
+    await expect(column(page, 'Attention')).toContainText('Nobody needs you.');
+    await expect(page.getByRole('article')).toHaveCount(0);
+    await page.context().close();
+  } finally {
+    await down.stop();
+  }
+});
+
+test('with no roost named, the page says so in words', async ({ browser }) => {
+  const { ROOST_SOCKET_FLAG: _flag, ...unnamed } = env;
+  const off = await startBoard(server, unnamed);
+  try {
+    const page = await openOn(browser, off);
+    const res = await page.goto(off.url);
+    expect(res?.status()).toBe(200);
+    await expectShown(
+      page
+        .getByRole('list', { name: 'Warnings' })
+        .getByText('The board does not know which roost server to read: ROOST_SOCKET_FLAG is not set.', { exact: false }),
+    );
+    await expectShown(column(page, 'Working'));
+    await page.context().close();
+  } finally {
+    await off.stop();
+  }
+});

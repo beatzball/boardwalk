@@ -1,0 +1,169 @@
+/**
+ * The board's model of the fleet (server/board/fleet-source.ts) against a real
+ * throwaway roost server and fake agents: real `status --json`, real event
+ * lines followed as they are written, real transcripts and real recorded
+ * replies. The unit tests (test/board-*.test.ts) cover each rule; this checks
+ * that they hold against what roost really prints.
+ *
+ * The source gets the server's environment, as the board does under
+ * `roost board`, and a stand-in `claude` that lists no session, so no real
+ * Claude Code session is read.
+ */
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Card } from '../../board/card.js';
+import { createFleetSource, type FleetSource } from '../../server/board/fleet-source.js';
+import { gitProject } from '../../server/board/project.js';
+import type { BoardChange } from '../../server/board/source.js';
+import { createFleetReader } from '../../server/fleet/index.js';
+import { startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
+import { waitFor } from '../lib/wait.js';
+
+let server: RoostServer;
+let env: NodeJS.ProcessEnv;
+let source: FleetSource;
+const changes: BoardChange[] = [];
+
+function makeSource(): FleetSource {
+  return createFleetSource({
+    reader: createFleetReader({ env }),
+    project: (dir) => gitProject(dir, env),
+    home: server.dir,
+  });
+}
+
+beforeAll(async () => {
+  server = await startRoostServer();
+  const bin = path.join(server.dir, 'fake-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "[]"\n');
+  chmodSync(path.join(bin, 'claude'), 0o755);
+  env = { ...server.env, PATH: `${bin}:${server.env.PATH}` };
+});
+
+afterAll(async () => {
+  source?.stop();
+  await server?.stop();
+});
+
+const cards = () => source.snapshot({ session: null }).cards;
+const cardOf = (agent: FakeAgent): Card | undefined => cards().find((c) => c.pane?.id === agent.pane);
+
+/** Wait until the source's card for `agent` matches. */
+function cardUntil(agent: FakeAgent, check: (c: Card) => boolean, what: string): Promise<Card> {
+  return waitFor(
+    () => {
+      const c = cardOf(agent);
+      return c && check(c) ? c : undefined;
+    },
+    { what, limitMs: 15_000 },
+  );
+}
+
+describe('the model against a real roost', () => {
+  let working: FakeAgent;
+  let blocked: FakeAgent;
+  let done: FakeAgent;
+
+  beforeAll(async () => {
+    working = await server.spawnAgent({ name: 'working-agent' });
+    blocked = await server.spawnAgent({ name: 'blocked-agent' });
+    done = await server.spawnAgent({ name: 'done-agent' });
+    await working.working();
+    await blocked.working();
+    await blocked.blocked('Bash', { command: 'rm -rf build/' });
+    await done.working();
+    await done.done('Finished.');
+    source = makeSource();
+    source.start();
+    await source.ready();
+    source.subscribe({ session: null }, (c) => changes.push(c));
+  });
+
+  it('puts each agent in its column from the first build', () => {
+    expect(cardOf(working)).toMatchObject({ column: 'working', chip: 'working', name: 'working-agent' });
+    expect(cardOf(blocked)).toMatchObject({ column: 'attention', chip: 'needs-you' });
+    expect(cardOf(blocked)!.reason).toContain('rm -rf build/');
+    expect(cardOf(done)).toMatchObject({ column: 'done', group: 'done', chip: 'done' });
+    expect(source.snapshot({ session: null }).warnings).toEqual([]);
+  });
+
+  it('sends a state change as one card line, from the event log, within a second', async () => {
+    changes.length = 0;
+    await done.run('working');
+    const t0 = Date.now();
+    await waitFor(() => changes.find((c) => c.t === 'card' && c.card.pane?.id === done.pane && c.card.column === 'working'), {
+      what: 'a card line moving done-agent to WORKING',
+      limitMs: 5_000,
+    });
+    const ms = Date.now() - t0;
+    process.stderr.write(`board-source: state change to card line in ${ms} ms\n`);
+    expect(ms).toBeLessThan(1_000);
+  });
+
+  it('keeps a pane that closed while working, as died (row 1)', async () => {
+    const leaving = await server.spawnAgent({ name: 'leaving-agent' });
+    await leaving.working();
+    await cardUntil(leaving, (c) => c.column === 'working', 'leaving-agent in WORKING');
+    const key = cardOf(leaving)!.key;
+    await leaving.close();
+    const died = await waitFor(() => cards().find((c) => c.key === key && c.chip === 'failed'), {
+      what: 'a died card for leaving-agent',
+      limitMs: 15_000,
+    });
+    expect(died).toMatchObject({ column: 'attention', reason: 'died: the pane closed while it was working' });
+  });
+});
+
+describe("a recorded reply, for a harness whose transcript the board does not read", () => {
+  it('is read with --turn N, which roost answers from the record', async () => {
+    const agent = await server.spawnAgent({ name: 'opencode-agent', harness: 'opencode' });
+    await agent.working();
+    // roost's own Stop hook records the reply and sets the badge in one call,
+    // so the line that ends the turn names that turn.
+    await agent.run(`hook done --stop-hook stop.json ${JSON.stringify({ last_assistant_message: 'All tests pass. Merge it?' })}`);
+    await agent.expectState('done');
+    const line = (await server.events(agent.pane)).filter((e) => e.to === 'done').at(-1)!;
+    expect(line.turn).toBe(1);
+
+    // What roost answers for that turn: the record.
+    const read = await server.roost(['read', '--json', '--turn', String(line.turn), agent.pane]);
+    expect(JSON.parse(read.stdout)).toMatchObject({ source: 'record', stale: false, text: 'All tests pass. Merge it?' });
+
+    // And the card shows it, and asks its question in WAITING (row 11).
+    const card = await cardUntil(agent, (c) => c.reply !== null, 'the opencode card to show its reply');
+    expect(card).toMatchObject({
+      column: 'waiting',
+      reason: 'All tests pass. Merge it?',
+      reply: { text: 'All tests pass. Merge it?', final: true },
+      prompt: null,
+    });
+  });
+});
+
+describe('when roost stops', () => {
+  it('the board empties and says roost is not running', async () => {
+    const other = await startRoostServer();
+    const otherEnv = { ...other.env, PATH: env.PATH };
+    const s = createFleetSource({ reader: createFleetReader({ env: otherEnv }), project: async () => null, home: other.dir });
+    try {
+      const agent = await other.spawnAgent({ name: 'lone-agent' });
+      await agent.working();
+      s.start();
+      await s.ready();
+      expect(s.snapshot({ session: null }).cards).toHaveLength(1);
+      await other.stop();
+      await waitFor(
+        () => {
+          const now = s.snapshot({ session: null });
+          return now.cards.length === 0 && now.warnings.some((w) => w.code === 'roost-down');
+        },
+        { what: 'the board to empty and warn that roost is not running', limitMs: 15_000 },
+      );
+    } finally {
+      s.stop();
+      await other.stop();
+    }
+  });
+});
