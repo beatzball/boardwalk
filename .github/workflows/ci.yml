@@ -39,11 +39,12 @@ jobs:
           cache: npm
       - name: node version
         run: node --version
-      # The scripts are bash. shellcheck ships on the Ubuntu runner; once is
-      # enough, they are the same on every OS.
+      # The scripts are bash, and the test reaper is POSIX sh. shellcheck
+      # ships on the Ubuntu runner; once is enough, they are the same on every
+      # OS.
       - name: shellcheck
         if: runner.os == 'Linux'
-        run: shellcheck $(grep -Il '^#!/usr/bin/env bash' scripts/* bin/* 2>/dev/null)
+        run: shellcheck $(grep -Il '^#!/usr/bin/env bash' scripts/* bin/* 2>/dev/null) test/lib/*.sh
       - name: release-gate tests
         run: scripts/release-gate-test
       - name: leak-scan tests
@@ -72,6 +73,71 @@ jobs:
       # runs the same way on a laptop.
       - name: gate matrix
         run: scripts/gate-matrix-test
+      # The integration suite (issue #3): throwaway roost servers on their own
+      # sockets, and fake agents driven through every state the board reads.
+      # tmux from the OS: Ubuntu 24.04's is 3.4, the version AGENTS.md
+      # section 9 names; macOS has none, so Homebrew's.
+      - name: install tmux
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q && sudo apt-get install -y -q tmux
+          else
+            brew install tmux
+          fi
+          tmux -V
+      # roost at the pinned commit, never a moving branch. scripts/fetch-roost
+      # holds the pin and says how to move it.
+      - name: fetch roost
+        run: scripts/fetch-roost "$RUNNER_TEMP/roost"
+      # Through scripts/with-canary (the npm script does that), which fails
+      # the run if anything reached the runner's real home.
+      - name: integration tests
+        env:
+          BOARDWALK_TEST_ROOST_HOME: ${{ runner.temp }}/roost
+        run: npm run test:integration
+
+  # The browser suite: Playwright against the built board and a throwaway
+  # roost server, asserting what is drawn, each check with a planted control
+  # that must fail. Ubuntu only, as issue #3 says: the browser is the same
+  # Chromium on both, and the macOS minutes buy nothing here.
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+      - name: npm ci
+        run: npm ci
+      - name: install tmux
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q tmux
+          tmux -V
+      - name: fetch roost
+        run: scripts/fetch-roost "$RUNNER_TEMP/roost"
+      # The browser, and the system libraries it needs, for the Playwright
+      # version the lockfile pins.
+      - name: install the browser
+        run: npx playwright install --with-deps --only-shell chromium
+      # Builds, then runs Playwright through scripts/with-canary.
+      - name: browser tests
+        env:
+          BOARDWALK_TEST_ROOST_HOME: ${{ runner.temp }}/roost
+        run: npm run test:browser
+      # Traces and the report of a failed run, to see what the page drew. The
+      # pages hold only fake agents on a throwaway server.
+      - name: keep the report of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
 
   # The lockfile against the OSV database. An advisory that cannot be fixed
   # yet is listed in osv-scanner.toml with its reason; a new one fails here.
@@ -112,11 +178,11 @@ jobs:
 
   # Cut the tag once VERSION lands on main with no tag behind it. Idempotent:
   # a merge that did not bump VERSION finds the tag already there and stops.
-  # `needs: [test]` because a tag is the one thing here that is awkward to
-  # take back once anyone has fetched it.
+  # `needs: [test, browser]` because a tag is the one thing here that is
+  # awkward to take back once anyone has fetched it.
   tag:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test]
+    needs: [test, browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write

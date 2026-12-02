@@ -1,0 +1,8 @@
+{
+  "session_id": "{{session_id}}",
+  "transcript_path": "{{transcript}}",
+  "cwd": "{{cwd}}",
+  "hook_event_name": "StopFailure",
+  "error": "rate_limit",
+  "last_assistant_message": "API Error: the request was rate limited (fixture text)"
+}
