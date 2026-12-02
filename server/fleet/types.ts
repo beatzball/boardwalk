@@ -181,8 +181,6 @@ export interface FleetSnapshot {
   ok: boolean;
   /** roost said a server is running. `false` when it said none is, or could not be asked. */
   running: boolean;
-  /** Whether this roost version reports questions as a pane state. Null when the version is unknown. */
-  supportsAsking: boolean | null;
   /** Epoch milliseconds of the read `panes` came from; `null` before any good read. */
   panesAt: number | null;
   /** The panes that are cards, in roost's layout order: session name, window, pane. */

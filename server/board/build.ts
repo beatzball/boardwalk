@@ -139,7 +139,7 @@ const row = (n: number, column: Column, chip: Chip, reason: string | null, group
 });
 
 /** The truth table (section 7). The first row that matches decides. Row 1 is `diedCard`; row 7 is Phase 2. */
-export function place(f: PaneFacts, nowMs: number, supportsAsking = false): Place {
+export function place(f: PaneFacts, nowMs: number): Place {
   const { state, pane } = f;
   const harness = harnessOf(pane);
   const s = f.summary;
@@ -167,10 +167,9 @@ export function place(f: PaneFacts, nowMs: number, supportsAsking = false): Plac
   }
   if (state === 'asking') return row(11, 'waiting', 'waiting', questionOf(f, harness));
   if (state === 'done') {
-    if (!supportsAsking) {
-      const question = questionOf(f, harness);
-      if (question !== null) return row(11, 'waiting', 'waiting', question);
-    }
+    // A roost upgrade can leave earlier question turns badged as done.
+    const question = questionOf(f, harness);
+    if (question !== null) return row(11, 'waiting', 'waiting', question);
     if (f.since !== null && nowMs / 1000 - f.since < DONE_FOR_S) return row(12, 'done', 'done', null, 'done');
     return row(13, 'idle', 'idle', f.since === null ? 'done' : `done ${ageText(f.since, nowMs)}`);
   }
@@ -293,11 +292,11 @@ function note315(f: PaneFacts, harness: string | null): boolean {
  * One pane's card. `project` is the repository's main checkout folder name
  * from git (section 5), or `null` until git has answered.
  */
-export function paneCard(f: PaneFacts, nowMs: number, home: string, project: string | null = null, supportsAsking = false): Card {
+export function paneCard(f: PaneFacts, nowMs: number, home: string, project: string | null = null): Card {
   const { pane, summary: s } = f;
   const harness = harnessOf(pane);
   const dir = rawDir(f);
-  const where = place(f, nowMs, supportsAsking);
+  const where = place(f, nowMs);
   const fromTranscript = readsTranscript(harness);
   const cardPane: CardPane = { roostId: pane.roostId, id: pane.id, session: pane.session, window: pane.window, index: pane.index };
   return {

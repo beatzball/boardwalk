@@ -64,7 +64,7 @@ kept below each, for the record.
 | # | Question | Answer | Agreed |
 |---|---|---|---|
 | D1 | What is a card keyed on? | The stable pane ID (`roost_id`). The session id is a field of the card (section 4) | A, 2026-12-01 |
-| D2 | What does WAITING mean? | The agent is waiting for your answer, as reported by roost or inferred from the reply with older roost versions (section 7) | A, 2026-12-01, question test changed 2026-12-02 (#28), peck rule added 2026-12-02 (#73), and native `asking` support added 2026-12-02 (#80) |
+| D2 | What does WAITING mean? | roost reports `asking`, or it reports `done` and the reply passes the question test (section 7) | A, 2026-12-01, question test changed 2026-12-02 (#28), peck rule added 2026-12-02 (#73), and native `asking` support added 2026-12-02 (#80) |
 | D3 | Where does a card go when no source can tell its state? | IDLE, with a grey "unknown" chip, never the idle chip (section 7) | A, 2026-12-01 |
 | D4 | What does one line of the live feed carry? | One snapshot when the stream opens, then one line per changed card (section 10) | A, 2026-12-01 |
 | D5 | The 300 ms target | First paint from the server's model in 300 ms; a change on screen within 1 s of the agent's hook (section 9) | A, 2026-12-01 |
@@ -355,8 +355,8 @@ Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
   this column is always empty and is not drawn. ATTENTION wins over PINNED;
   PINNED wins over every other column.
 - **IDLE**: nothing is happening and nothing is new.
-- **WAITING** (D2): the turn is over and roost reports `asking`. With an
-  older roost, the board uses the question test on a `done` pane's reply.
+- **WAITING** (D2): roost reports `asking`, or it reports `done` and the
+  reply passes the question test.
   A question in a dialog (Claude Code's question tool) is an open dialog,
   so it is in ATTENTION.
 - **WORKING**: a turn is running. That includes a held pane, and a dialog
@@ -373,11 +373,9 @@ Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
 **The question test** (row 11, changed 2026-12-02 by #28 and #73) extracts
 the question line from the transcript or roost's recorded reply, in the
 order in section 5. For an `asking` pane the line is optional. If neither
-rule finds one, the card still shows the end of the reply as usual. With a
-roost older than 0.19.0, either rule can also put a `done` pane in WAITING.
-Starting with 0.19.0, roost decides whether the pane is asking, including
-after `roost ask --clear`. When the version is unknown, the board uses the
-fallback until it sees an `asking` badge in status or events.
+rule finds one, the card still shows the end of the reply as usual. Either
+rule can also put a `done` pane in WAITING. A live roost upgrade can leave
+the `done` badge on panes whose last turn ended before the upgrade.
 
 The question mark rule, in order:
 
@@ -427,9 +425,7 @@ from `@roost-background`; whether the pane's `command` is a shell; which
 harnesses are alive in the pane's process tree; the pane's `closed` event
 and its reason; what the transcript says (a turn is
 running, the turn is over, it was interrupted, it ended on an API error, or
-it cannot tell); the reply's question test; the installed roost version
-(from the same `VERSION` file as `roost --version`); the age of `since`;
-unread.
+it cannot tell); the reply's question test; the age of `since`; unread.
 
 | # | when | column | chip | reason shown |
 |---|---|---|---|---|
@@ -443,7 +439,7 @@ unread.
 | 8 | `state` is `blocked`, `dialog.answered` is set | WORKING | working | "answered <action>; the tool is running" |
 | 9 | `state` is `working`, and the pane is held | WORKING | background | "N background tasks", or "background work" when there is no count |
 | 10 | `state` is `working` | WORKING | working | |
-| 11 | `state` is `asking`, or roost has no known support for `asking` and `state` is `done` with a reply that ends on a question | WAITING | waiting | the question line if the test found one, or the peck's first question |
+| 11 | `state` is `asking`, or `state` is `done` and the reply passes the question test | WAITING | waiting | the question line if the test found one, or the peck's first question |
 | 12 | `state` is `done`, and `since` is under 30 minutes old or the card is unread | DONE | done | review state (section 6) |
 | 13 | `state` is `done` | IDLE | idle | "done <age> ago" |
 | 14 | `state` is `idle` | IDLE | idle | |

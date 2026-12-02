@@ -82,7 +82,6 @@ export function snapshot(panes: FleetPane[], fields: Partial<FleetSnapshot> = {}
     at: 1_796_183_001_000,
     ok: true,
     running: true,
-    supportsAsking: null,
     panesAt: 1_796_183_000_000,
     panes,
     ids: Object.fromEntries(panes.map((p) => [p.id, p.roostId])),

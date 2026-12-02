@@ -293,7 +293,7 @@ describe("roost's recorded reply, for a harness whose transcript the board does 
 
   it('reads the recorded question for an asking pane whose transcript the board does not read', async () => {
     const pane = recordedPane('%3', { state: 'asking', harness: 'opencode', transcript: null });
-    reader.answers = [snapshot([pane], { supportsAsking: true })];
+    reader.answers = [snapshot([pane])];
     reader.reply = () => ({ ok: true, reply: reply({ state: 'asking', text: 'Which port should it use?' }) });
     const s = started();
     await s.ready();

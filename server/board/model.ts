@@ -71,9 +71,6 @@ export class FleetModel {
    */
   private closedPanes = new Set<string>();
   private outside: OutsideSession[] = [];
-  private supportsAsking: boolean | null = null;
-  /** A checkout with no readable version can still report the native badge. */
-  private observedAsking = false;
   /** The tmux server's boot key, from the event lines. */
   server: string | null = null;
 
@@ -100,10 +97,8 @@ export class FleetModel {
     this.outside = snap.outside;
     // A failed read gives the last good panes, unchanged: nothing to apply.
     if (!snap.ok) return;
-    this.supportsAsking = snap.supportsAsking;
     const next = new Map<string, Entry>();
     for (const pane of snap.panes) {
-      if (pane.state === 'asking') this.observedAsking = true;
       const closed = this.closedAt.get(pane.id);
       if (closed !== undefined && snap.startedAt < closed) continue;
       const was = this.panes.get(pane.id);
@@ -132,7 +127,6 @@ export class FleetModel {
   applyLog(lines: readonly RoostEvent[], nowMs: number): void {
     this.server = lines.length ? lines[lines.length - 1]!.server : null;
     for (const e of lines) {
-      if (e.server === this.server && hasAsking(e)) this.observedAsking = true;
       if (e.event === 'closed') {
         if (this.noteClosed(e) && !(e.server === this.server && this.panes.has(e.pane))) this.keepDied(e, nowMs);
         continue;
@@ -151,7 +145,6 @@ export class FleetModel {
   applyEvent(e: RoostEvent, nowMs: number): EventResult {
     if (this.server !== null && e.server !== this.server) return { unknownPane: false, newServer: true };
     this.server = e.server;
-    if (hasAsking(e)) this.observedAsking = true;
     const entry = this.panes.get(e.pane);
     if (e.event === 'closed') {
       if (!this.noteClosed(e)) return { unknownPane: false, newServer: false };
@@ -198,7 +191,7 @@ export class FleetModel {
   }
 
   private cardOf(f: PaneFacts, nowMs: number): Card {
-    return paneCard(f, nowMs, this.home, this.projectOf(rawDir(f)), this.supportsAsking ?? this.observedAsking);
+    return paneCard(f, nowMs, this.home, this.projectOf(rawDir(f)));
   }
 
   /** Every card, unsorted: the page sorts (board/columns.ts). */
@@ -220,10 +213,6 @@ export class FleetModel {
     const e = this.panes.get(paneId);
     return e ? paneKey(e.pane) : null;
   }
-}
-
-function hasAsking(e: RoostEvent): boolean {
-  return (e.event === 'state' || e.event === 'closed') && (e.to === 'asking' || e.from === 'asking');
 }
 
 function keepReason(entry: PaneFacts, e: RoostEvent): void {

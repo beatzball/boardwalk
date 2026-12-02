@@ -191,7 +191,7 @@ describe("roost's asking badge (#80)", () => {
 
   it('shows an asking status without reply text, then uses the transcript when available', async () => {
     const model = new FleetModel(HOME);
-    model.applySnapshot(snapshot([asking!], { supportsAsking: true }));
+    model.applySnapshot(snapshot([asking!]));
     expect(only(model)).toMatchObject({ column: 'waiting', chip: 'waiting', reason: null });
 
     const f = model.factsOf(asking!.id)!;
@@ -199,11 +199,23 @@ describe("roost's asking badge (#80)", () => {
     expect(only(model).reason).toBe('Should I open a pull request?');
   });
 
-  it('follows asking transitions with an unknown roost version, and removes a closed asking pane', async () => {
+  it('keeps a done peck waiting when roost also reports an asking pane', async () => {
+    const model = new FleetModel(HOME);
+    const done = recordedPane('%3');
+    model.applySnapshot(snapshot([asking!, done]));
+    model.factsOf(done.id)!.summary = await summaryOf('claude-turn-peck.jsonl', lines[0]!.ts);
+    expect(byKey(model.cards(NOW))[done.roostId!]).toMatchObject({
+      column: 'waiting',
+      chip: 'waiting',
+      reason: '**Q1 · How many retries**',
+    });
+  });
+
+  it('follows asking transitions and removes a closed asking pane', async () => {
     const model = modelOf('%1');
     model.factsOf('%1')!.summary = await summaryOf('claude-turn-question.jsonl', lines[0]!.ts);
 
-    const expectedChips = ['waiting', 'working', 'waiting', 'done', 'waiting'];
+    const expectedChips = ['waiting', 'working', 'waiting', 'waiting', 'waiting'];
     for (const [index, chip] of expectedChips.entries()) {
       model.applyEvent(lines[index]!, NOW);
       expect(only(model)).toMatchObject({

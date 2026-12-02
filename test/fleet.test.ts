@@ -584,21 +584,10 @@ for (const [id, [b, e, g, pid]] of Object.entries(panes)) {
 }
 
 describe('the reader', () => {
-  it('reads an asking status and checks the installed version even when no pane is asking', async () => {
+  it('reads an asking status', async () => {
     const s = standIns();
-    const env = s.env();
-    const reader = createFleetReader({ env });
-    const version = join(env.ROOST_HOME, 'VERSION');
-
-    writeFileSync(version, '0.18.0\n');
-    expect((await reader.read()).supportsAsking).toBe(false);
-    writeFileSync(version, '0.19.0\n');
-    const cleared = await reader.read();
-    expect(cleared.supportsAsking).toBe(true);
-    expect(cleared.panes.some((p) => p.state === 'asking')).toBe(false);
-
     s.roost('status.out', fixture('status-asking.json'));
-    expect((await reader.read()).panes).toMatchObject([{ id: '%1', state: 'asking' }]);
+    expect((await createFleetReader({ env: s.env() }).read()).panes).toMatchObject([{ id: '%1', state: 'asking' }]);
     expect(isKnownState('asking')).toBe(true);
   });
 

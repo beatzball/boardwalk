@@ -221,22 +221,26 @@ test('an agent whose reply is a peck shows in WAITING, with its first question (
   await page.context().close();
 });
 
-test('an asking status places the fake agent in WAITING and on the graph (#80)', async ({ browser }) => {
+test('roost with asking keeps an older done peck in WAITING (#80)', async ({ browser }) => {
   const asking = await server.spawnAgent({ name: 'asking-status-agent' });
-  const cleared = await server.spawnAgent({ name: 'cleared-status-agent' });
+  const peck = await server.spawnAgent({ name: 'done-peck-agent' });
+  const finished = await server.spawnAgent({ name: 'finished-status-agent' });
   await asking.working();
   await asking.transcriptAppend('claude-turn-done.jsonl');
   await asking.done();
-  await cleared.working();
-  await cleared.transcriptAppend('claude-turn-question.jsonl');
-  await cleared.done();
+  await peck.working();
+  await peck.transcriptAppend('claude-turn-peck.jsonl');
+  await peck.done();
+  await finished.working();
+  await finished.done('Finished.');
 
   // The pinned roost predates asking. Supply a schema 1 status document
-  // with the documented badge, retaining each real fake agent's identity.
+  // with the documented badge and keep the peck's pre-upgrade done badge.
   const home = path.join(server.dir, 'roost-asking');
   const fixture = path.join(home, 'status.json');
   const status = await server.status();
   status.panes.find((pane) => pane.id === asking.pane)!.state = 'asking';
+  expect(status.panes.find((pane) => pane.id === peck.pane)?.state).toBe('done');
   mkdirSync(path.join(home, 'bin'), { recursive: true });
   writeFileSync(fixture, JSON.stringify(status));
   writeFileSync(path.join(home, 'VERSION'), '0.19.0\n');
@@ -257,12 +261,16 @@ exec ${shq(path.join(server.roostHome, 'bin', 'roost'))} "$@"
       await expectShown(waiting);
       await expect(waiting).toHaveAttribute('data-chip', 'waiting');
 
-      // The control still has a question in its transcript. Native done
-      // keeps the card in DONE and makes the WAITING visibility check fail.
-      const done = cardIn(page, 'Done', 'cleared-status-agent');
-      await done.scrollIntoViewIfNeeded();
-      await expectShown(done);
-      await expect(expectShown(cardIn(page, 'Waiting', 'cleared-status-agent'), { timeout: 1_000 })).rejects.toThrow();
+      const olderPeck = cardIn(page, 'Waiting', 'done-peck-agent');
+      await olderPeck.scrollIntoViewIfNeeded();
+      await expectShown(olderPeck.getByText('Q1 · How many retries', { exact: true }));
+      await expect(olderPeck).toHaveAttribute('data-chip', 'waiting');
+
+      // A finished turn without a question is the planted control.
+      const control = cardIn(page, 'Done', 'finished-status-agent');
+      await control.scrollIntoViewIfNeeded();
+      await expectShown(control);
+      await expect(expectShown(cardIn(page, 'Waiting', 'finished-status-agent'), { timeout: 1_000 })).rejects.toThrow();
 
       await page.goto(`${native.url}/graph`);
       const graph = page.getByRole('group', { name: 'Agents grouped by session' });
