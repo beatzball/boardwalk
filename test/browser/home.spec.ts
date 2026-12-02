@@ -6,7 +6,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures.js';
 import { expectShown } from './visible.js';
 
-const HEADING = 'boardwalk: nothing to show yet';
+const HEADING = 'boardwalk';
 
 /**
  * The page's heading. `includeHidden`, so a heading that is there but hidden

@@ -44,3 +44,10 @@ the conventions the code will follow.
   build live in roost's state directory for the extension, or `data/` in a
   checkout, never in the installed copy, so `roost ext verify` still matches
   after a run (#9).
+- The home page is now the board (#7): columns of cards, drawn on the server
+  so the first paint is the real board, then kept live by a stream from the
+  server. When the stream drops, the page says when live updates stopped,
+  greys the board and tries again; a hidden tab closes the stream. Sessions
+  outside roost are greyed, warnings show at the top, and everything that
+  shows chat text or a path carries the `sensitive` class. The fleet reader
+  is not plugged in yet, so the board is empty until it is.

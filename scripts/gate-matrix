@@ -72,7 +72,9 @@ cookie="$(curl -s -o /dev/null -D - "$link" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc
 [ -n "$cookie" ] || setup_failed "the link set no session cookie"
 
 base="http://127.0.0.1:$port"
-page_text='boardwalk: nothing to show yet'
+# The board's first column, drawn by the server: in the page only when the
+# board itself was rendered, never in a refusal.
+page_text='<section aria-label="Attention">'
 failed=0
 
 # row NAME EXPECTED-STATUS [BODY-CHECK] -- CURL-ARGS...
