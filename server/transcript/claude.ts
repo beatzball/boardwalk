@@ -9,15 +9,7 @@
  */
 import { contextWindow } from './models.js';
 import { linesBackward, openTranscript, parseLine, TAIL_STEP } from './tail.js';
-import {
-  endsOnQuestion,
-  epochSeconds,
-  firstChars,
-  lastChars,
-  lastLine,
-  PROMPT_CHARS,
-  REPLY_CHARS,
-} from './text.js';
+import { epochSeconds, firstChars, lastChars, PROMPT_CHARS, questionLine, REPLY_CHARS } from './text.js';
 import type { ApiError, PendingTool, Question, TranscriptSummary } from './types.js';
 
 type Rec = Record<string, unknown>;
@@ -393,7 +385,8 @@ export class ClaudeSummary {
         at: this.replyAt,
         final: s.turn === 'over' && this.replyMsg === this.decidingMsg,
       };
-      if (s.reply.final && endsOnQuestion(text)) s.question = lastChars(lastLine(text), REPLY_CHARS);
+      const question = s.reply.final ? questionLine(text) : null;
+      if (question !== null) s.question = lastChars(question, REPLY_CHARS);
     }
     s.pending = s.turn === null ? null : s.turn === 'running' ? [...this.pendingNewestFirst].reverse() : [];
     s.queued = queuedPrompts([...this.queueNewestFirst].reverse());

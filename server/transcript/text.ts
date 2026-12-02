@@ -32,33 +32,85 @@ export function lastChars(s: string, n: number): string {
   return s.slice(isLowSurrogate(s.charCodeAt(start)) ? start + 1 : start);
 }
 
+const isBlank = (line: string) => line.trim() === '';
+const isSpace = (ch: string) => ch.trim() === '';
+
+/** A list item: after any indent, `- `, `* `, or a number and `. `. */
+function isListItem(line: string): boolean {
+  let i = 0;
+  while (i < line.length && isSpace(line[i]!)) i++;
+  if ((line[i] === '-' || line[i] === '*') && line[i + 1] === ' ') return true;
+  let j = i;
+  while (j < line.length && line[j]! >= '0' && line[j]! <= '9') j++;
+  return j > i && line[j] === '.' && line[j + 1] === ' ';
+}
+
 /**
- * The last line of a text that is not blank, with its trailing spaces removed.
- * Linear time: no regular expression, which a long run of spaces in a reply
- * would make quadratic.
+ * The line without a note in round brackets at its end, which may be
+ * followed by spaces, `*` or `_`. A line whose brackets do not balance has
+ * no note. One backward scan.
  */
-export function lastLine(text: string): string {
-  const t = text.trimEnd();
-  return t.slice(t.lastIndexOf('\n') + 1);
+function dropNote(line: string): string {
+  let end = line.length;
+  while (end > 0 && (isSpace(line[end - 1]!) || line[end - 1] === '*' || line[end - 1] === '_')) end--;
+  if (line[end - 1] !== ')') return line;
+  let depth = 0;
+  for (let i = end - 1; i >= 0; i--) {
+    if (line[i] === ')') depth++;
+    else if (line[i] === '(' && --depth === 0) return line.slice(0, i);
+  }
+  return line;
 }
 
 /** The marks the question test strips from the end of a line, besides spaces. */
 const QUESTION_SUFFIX = new Set(['*', '_', ')', '`']);
 
-/**
- * The card spec's question test (section 7): the reply ends on a question
- * when its last line that is not blank, with trailing spaces and `*`, `_`,
- * `)` and `` ` `` removed, ends with `?`. Measured on real replies in
- * docs/findings.md, "The question test". One backward scan, so a long run of
- * spaces or marks costs linear time.
- */
-export function endsOnQuestion(text: string): boolean {
-  const line = lastLine(text);
+/** Does the line end with `?`, once trailing spaces and the marks are stripped? */
+function endsWithQuestionMark(line: string): boolean {
   let end = line.length;
   while (end > 0) {
     const ch = line[end - 1]!;
-    if (!QUESTION_SUFFIX.has(ch) && ch.trim() !== '') break;
+    if (!QUESTION_SUFFIX.has(ch) && !isSpace(ch)) break;
     end--;
   }
   return end > 0 && line[end - 1] === '?';
+}
+
+/**
+ * The card spec's question test (section 7; changed 2026-12-02, #28). In
+ * order: drop blank lines at the end; while the last lines are list items,
+ * drop them; drop a note in round brackets at the end of the last line, and
+ * the line too if nothing else is on it; then the last line that is not
+ * blank, with trailing spaces and `*`, `_`, `)` and `` ` `` removed, must end
+ * with `?`. Returns that line, which the card shows, or null.
+ *
+ * Linear time: it reads the lines backwards once and uses no regular
+ * expression, so a long run of spaces, marks, brackets or list items in a
+ * reply cannot stall the board. Measured in docs/findings.md.
+ */
+export function questionLine(text: string): string | null {
+  let step: 'list' | 'note' | 'last' = 'list';
+  let end = text.length;
+  while (end >= 0) {
+    const nl = end === 0 ? -1 : text.lastIndexOf('\n', end - 1);
+    let line = text.slice(nl + 1, end);
+    end = nl;
+    if (isBlank(line)) continue;
+    if (step === 'list') {
+      if (isListItem(line)) continue;
+      step = 'note';
+    }
+    if (step === 'note') {
+      step = 'last';
+      line = dropNote(line);
+      if (isBlank(line)) continue;
+    }
+    return endsWithQuestionMark(line) ? line.trimEnd() : null;
+  }
+  return null;
+}
+
+/** Does the reply end on a question (card spec, section 7)? */
+export function endsOnQuestion(text: string): boolean {
+  return questionLine(text) !== null;
 }

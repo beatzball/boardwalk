@@ -223,9 +223,17 @@ fixture written by hand.
   `claude-opus-5` 965,692, `claude-fable-5-1` 552K, `claude-sonnet-5-5`
   440K, `claude-fable-5-2` 281K. A model not in the table has no window.
 - **The question test** (card spec, section 7) over the final reply of each
-  finished turn: 2069 turns, 16 end on a question. 47 more have a `?` in
-  their last three lines but fail the test: mostly a question followed by
-  its options or a bracketed note. Filed as #28.
+  finished turn. The first rule, which read only the last line: 2069 turns,
+  16 end on a question. 47 more have a `?` in their last three lines but
+  fail the test: mostly a question followed by its options or a bracketed
+  note (#28). The rule changed on 2026-12-02 by the user's decision on #28:
+  it now skips a trailing list and a trailing note in round brackets first.
+  Run again on 2026-12-02 (250 newest transcripts, 2.1.332 to 2.1.334):
+  2087 turns, 27 end on a question, where the first rule finds 18. 42 more
+  have a `?` in their last three lines and still fail. By line type only:
+  in 14 the `?` ends a list item (#39), in 17 it is inside a sentence that
+  ends with `.`, and 11 end on a list or a closing sentence with the `?`
+  elsewhere. The script prints both rules' counts.
 - **The question tool.** `AskUserQuestion` input is `{questions: [{question,
   header, multiSelect, options: [{label, description, preview?}]}]}`.
 - **Subagents** write to `<project>/<sessionId>/subagents/agent-<id>.jsonl`,

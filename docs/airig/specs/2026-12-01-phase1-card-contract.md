@@ -57,10 +57,16 @@ kept below each, for the record.
 | # | Question | Answer | Agreed |
 |---|---|---|---|
 | D1 | What is a card keyed on? | The stable pane ID (`roost_id`). The session id is a field of the card (section 4) | A, 2026-12-01 |
-| D2 | What does WAITING mean? | The turn is over and the reply ends on a question to you (section 7) | A, 2026-12-01 |
+| D2 | What does WAITING mean? | The turn is over and the reply ends on a question to you (section 7) | A, 2026-12-01; question test changed 2026-12-02 (#28) |
 | D3 | Where does a card go when no source can tell its state? | IDLE, with a grey "unknown" chip, never the idle chip (section 7) | A, 2026-12-01 |
 | D4 | What does one line of the live feed carry? | One snapshot when the stream opens, then one line per changed card (section 10) | A, 2026-12-01 |
 | D5 | The 300 ms target | First paint from the server's model in 300 ms; a change on screen within 1 s of the agent's hook (section 9) | A, 2026-12-01 |
+
+**D2's question test changed on 2026-12-02**, by the user's decision on
+#28 (option A). The first test read only the reply's last line, so a
+question followed by its options, or by a note in brackets, did not count:
+#5 measured 16 caught and 47 near misses in 2069 finished turns. The test
+now skips a trailing list and a trailing note first (section 7).
 
 **Point 4 of issue #1 is settled by roost, with no fallback module.** It
 asked what Phase 1 does while roost's Phase 0 was not merged. roost shipped
@@ -288,11 +294,24 @@ Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
   changes, with no pull request), and **Done** (nothing to review, or review
   state unknown). An empty group is not drawn.
 
-**The question test** (row 11). Take the card's end of last reply, from
-whichever source section 5 gives it, so every harness can be WAITING. Drop
-blank lines at the end. The reply ends on a question when its last line,
-with trailing spaces and `*`, `_`, `)` and `` ` `` removed, ends with `?`.
-#5 checks this against real replies before #7 relies on it.
+**The question test** (row 11; changed 2026-12-02 by the user's decision
+on #28). Take the card's end of last reply, from whichever source section 5
+gives it, so every harness can be WAITING. Then, in order:
+
+1. Drop blank lines at the end.
+2. While the last lines are list items (after any indent, `- `, `* `, or a
+   number and `. `), drop them, with the blank lines between them.
+3. If the last line ends in a note in round brackets (brackets inside it
+   must balance; only spaces, `*` or `_` may follow it), drop the note. If
+   nothing but spaces is left, drop that line too.
+4. The reply ends on a question when the last line that is not blank, with
+   trailing spaces and `*`, `_`, `)` and `` ` `` removed, ends with `?`.
+   That line is the question the card shows.
+
+A question inside the dropped note, or written as a list item, does not
+count. The test reads each line once from the end and uses no pattern that
+can backtrack, so no reply can stall the board. #5 measured it on real
+replies (`docs/findings.md`, "Transcripts").
 
 ### The truth table
 
@@ -320,7 +339,7 @@ it cannot tell); the reply's question test; the age of `since`; unread.
 | 8 | `state` is `blocked`, `dialog.answered` is set | WORKING | working | "answered <action>; the tool is running" |
 | 9 | `state` is `working`, and the pane is held | WORKING | background | "N background tasks", or "background work" when there is no count |
 | 10 | `state` is `working` | WORKING | working | |
-| 11 | `state` is `done`, and the reply ends on a question | WAITING | waiting | the reply's last line |
+| 11 | `state` is `done`, and the reply ends on a question | WAITING | waiting | the question line the test found |
 | 12 | `state` is `done`, and `since` is under 30 minutes old or the card is unread | DONE | done | review state (section 6) |
 | 13 | `state` is `done` | IDLE | idle | "done <age> ago" |
 | 14 | `state` is `idle` | IDLE | idle | |
