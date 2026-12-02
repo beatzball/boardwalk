@@ -1,7 +1,7 @@
 /**
  * The board by tmux session (issue #81): which session a card is in, the
- * sessions with their counts, and the filter as the URL and local storage
- * keep it.
+ * sessions with their counts, and the filter, which shows only the sessions
+ * selected (issue #102), as the URL and local storage keep it.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -14,8 +14,10 @@ import {
   filterQuery,
   filterToStorage,
   searchWithFilter,
+  selecting,
   sessionLabel,
   sessionOf,
+  sessionSelected,
   sessionsOf,
   shows,
   toggled,
@@ -80,34 +82,43 @@ describe('the sessions on the board', () => {
 });
 
 describe('the filter', () => {
-  it('shows every card when it names no session, and only the named sessions when it does', () => {
+  it('shows every card when it selects no session, and only the selected sessions when it does', () => {
     const web = inSession('web');
     const api = inSession('api');
     expect(shows(NO_FILTER, web) && shows(NO_FILTER, api)).toBe(true);
+    expect(selecting(NO_FILTER)).toBe(false);
     const onlyWeb = { only: ['web'], grouped: false };
+    expect(selecting(onlyWeb)).toBe(true);
     expect(shows(onlyWeb, web)).toBe(true);
     expect(shows(onlyWeb, api)).toBe(false);
-    // An empty list is not every session: it shows none (PR #90 review).
-    const none = { only: [], grouped: false };
-    expect(shows(none, web) || shows(none, api)).toBe(false);
+    expect(sessionSelected(onlyWeb, 'web')).toBe(true);
+    expect(sessionSelected(onlyWeb, 'api')).toBe(false);
+    // With nothing selected, every session shows, and no chip is selected.
+    expect(sessionSelected(NO_FILTER, 'web')).toBe(false);
+    // An empty list, which no filter should hold, shows every session too:
+    // nothing can make the board show none (issue #102).
+    const empty = { only: [], grouped: false };
+    expect(shows(empty, web) && shows(empty, api)).toBe(true);
+    expect(selecting(empty)).toBe(false);
+    // "Outside roost" is selected like any other session.
     expect(shows({ only: [OUTSIDE_SESSION], grouped: false }, outside())).toBe(true);
+    expect(shows({ only: [OUTSIDE_SESSION], grouped: false }, web)).toBe(false);
   });
 
-  it('a click shows or hides one session; all shown is no filter, none shown is none', () => {
-    const board = ['api', 'web', 'cli'];
-    const noApi = toggled(NO_FILTER, 'api', board);
-    expect(noApi.only).toEqual(['web', 'cli']);
-    const webOnly = toggled(noApi, 'cli', board);
+  it('a click selects a session or clears it; clearing the last one shows every session', () => {
+    const webOnly = toggled(NO_FILTER, 'web');
     expect(webOnly.only).toEqual(['web']);
-    // Showing the others again is the plain board.
-    expect(toggled(toggled(webOnly, 'api', board), 'cli', board).only).toBeNull();
-    // Hiding the last one shown hides it: no session is shown (PR #90 review).
-    const none = toggled(webOnly, 'web', board);
-    expect(none.only).toEqual([]);
-    // And a click from there shows that one session.
-    expect(toggled(none, 'api', board).only).toEqual(['api']);
+    const webAndApi = toggled(webOnly, 'api');
+    expect(webAndApi.only).toEqual(['web', 'api']);
+    expect(toggled(webAndApi, OUTSIDE_SESSION).only).toEqual(['web', 'api', OUTSIDE_SESSION]);
+    // Clearing one keeps the rest.
+    expect(toggled(webAndApi, 'web').only).toEqual(['api']);
+    // Clearing the last one is no filter: every session again, never none.
+    expect(toggled(webOnly, 'web').only).toBeNull();
+    expect(toggled(toggled(webAndApi, 'web'), 'api')).toEqual(NO_FILTER);
     // Grouping is kept through a click.
-    expect(toggled({ only: null, grouped: true }, 'api', board)).toEqual({ only: ['web', 'cli'], grouped: true });
+    expect(toggled({ only: null, grouped: true }, 'api')).toEqual({ only: ['api'], grouped: true });
+    expect(toggled({ only: ['api'], grouped: true }, 'api')).toEqual({ only: null, grouped: true });
   });
 
   it('is written into the URL and read back, other parameters kept', () => {
@@ -118,13 +129,14 @@ describe('the filter', () => {
     // The plain board's address stays plain.
     expect(searchWithFilter('?session=web&group=session', NO_FILTER)).toBe('');
     expect(searchWithFilter('', { only: ['web'], grouped: false })).toBe('?session=web');
-    // None shown is written too, as a session parameter with no name.
-    expect(searchWithFilter('', { only: [], grouped: false })).toBe('?session=');
+    // An empty selection is the plain board too, never `?session=`.
+    expect(searchWithFilter('?session=web', { only: [], grouped: false })).toBe('');
   });
 
   it("gives a link the filter's part of a query, and nothing else", () => {
     expect(filterQuery('?x=1&session=web&group=session')).toBe('?session=web&group=session');
-    expect(filterQuery('?session=')).toBe('?session=');
+    // PR #90's "no session" link is now the plain board.
+    expect(filterQuery('?session=')).toBe('');
     expect(filterQuery('?x=1')).toBe('');
     expect(filterQuery('')).toBe('');
   });
@@ -138,7 +150,10 @@ describe('the filter', () => {
   it('reads no filter from a URL that names none, and skips a name that does not decode', () => {
     expect(filterFromSearch('')).toBeNull();
     expect(filterFromSearch('?x=1')).toBeNull();
-    expect(filterFromSearch('?session=')).toEqual({ only: [], grouped: false });
+    // `session=` with no name selects none, so shows every session: it is
+    // what PR #90 wrote for "show no session", and a bookmark can hold it.
+    expect(filterFromSearch('?session=')).toEqual(NO_FILTER);
+    expect(filterFromSearch('?session=,,')).toEqual(NO_FILTER);
     expect(filterFromSearch('?session=web,%E0%A4%A,,web')).toEqual({ only: ['web'], grouped: false });
     expect(filterFromSearch('?group=session')).toEqual({ only: null, grouped: true });
   });
@@ -151,6 +166,7 @@ describe('the filter', () => {
     expect(filterFromStorage('{"only":[3]}')).toBeNull();
     expect(filterFromStorage('{"only":["web"]}')).toEqual({ only: ['web'], grouped: false });
     expect(filterFromStorage(filterToStorage(NO_FILTER))).toEqual(NO_FILTER);
-    expect(filterFromStorage(filterToStorage({ only: [], grouped: false }))).toEqual({ only: [], grouped: false });
+    // PR #90 kept an empty list for "show no session": now it selects none.
+    expect(filterFromStorage('{"only":[],"grouped":true}')).toEqual({ only: null, grouped: true });
   });
 });

@@ -708,6 +708,42 @@ D4, the other way: every line a whole board. It is simpler for the page, but
 at 70 cards that is about 70 KB a line, sent on every change, which is too
 much for a phone on the move (Phase 4).
 
+### The session filter (#81, #102)
+
+The page can show only some tmux sessions. The feed still carries every
+card, and the store keeps nothing: the filter is the page's alone
+(`board/sessions.ts`).
+
+- A row of chips under the board's name: "All", one chip per session in
+  roost's order with its card count, "Outside roost" for the sessions
+  outside roost, and "Group by session". The row shows while the board has
+  two sessions or more, or while a session is selected or the board is
+  grouped.
+- The chips **select what to show** (owner, 2026-12-02). With nothing
+  selected, the board shows every session and "All" is on. A click on a
+  session's chip adds it to the selection, and the board shows only the
+  sessions selected. A click on a selected chip takes it out; taking out
+  the last one shows every session again. "All" clears the selection. No
+  click can make the board show no session.
+- A selected chip is filled; a chip not selected is plain. Each chip is a
+  button with `aria-pressed`.
+- A selection of every session on the board is still a selection: a
+  session that starts later is not shown until it is selected. Its chip
+  still shows its count, and a mark while one of its agents needs you.
+- What is not shown is counted, never lost: a line says what is shown
+  ("Showing 1 of 2 sessions, 1 of 3 agents"), the summary says how many
+  agents that need you are in a session not shown, each column says how many
+  more cards it holds, and the tab's title counts every agent that needs
+  you.
+- When the sessions selected have no agent now (they ended, or a bookmark
+  names one that is gone), the board shows no card and says so; their chips
+  stay, selected, so they can be cleared.
+- The selection is kept in the address, `?session=a,b` (no `session` means
+  All; `group=session` groups), so a view can be bookmarked, and in the
+  browser's local storage, so a plain visit comes back to it. An empty
+  `session=`, which PR #90 wrote for "no session", now reads as All. A
+  card's link carries the filter, so its way back keeps it.
+
 ## 11. What roost could give the board
 
 None blocks Phase 1. Each would let the board drop a fallback or a gap.

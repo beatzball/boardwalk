@@ -100,17 +100,21 @@ the conventions the code will follow.
   column, where each card used to carry its own copy (#55).
 - A WAITING card's question no longer shows Markdown marks: a peck's
   `**Q1 · How many retries**` reads "Q1 · How many retries" (#77).
-- The board can show some tmux sessions and hide the rest (#81). A row of
+- The board can show only the tmux sessions you pick (#81, #102). A row of
   chips under the board's name has one per session, with its card count,
-  plus "All" and "Outside roost"; a click shows or hides that session.
-  "Group by session" puts each column's cards under a heading per session.
-  The board says what is hidden ("Showing 3 of 9 sessions"), and an agent
-  that needs you is still counted in the summary, its column and the tab
-  title while its session is hidden. The filter is kept in the address
-  (`?session=web,api&group=session`) and in the browser, never on the
-  server; the live feed still carries every card. Opening a card and going
-  back to the board keeps the filter, and with every session hidden the
-  board says that no session is shown.
+  plus "All" and "Outside roost". Click a session's chip to select it, and
+  the board shows only the sessions selected; click more to add them, and
+  click a selected chip to take it out. With nothing selected, or after
+  "All", the board shows every session; it never shows none. A selected
+  chip is filled, and one not selected stays plain. "Group by session" puts
+  each column's cards under a heading per session. The board says what is
+  shown ("Showing 3 of 9 sessions"), and an agent that needs you is still
+  counted in the summary, its column, its session's chip and the tab title
+  while its session is not shown. A session that starts while a selection
+  is on is not shown until you select it. The selection is kept in the
+  address (`?session=web,api&group=session`) and in the browser, never on
+  the server; the live feed still carries every card. Opening a card and
+  going back to the board keeps the selection.
 - An agent that runs a long shell command, or that a script started, no
   longer shows in ATTENTION as "died" while it works. tmux names such a pane
   after the shell, so the board now also looks for the agent's own process
