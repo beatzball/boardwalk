@@ -15,6 +15,7 @@ type Turn = TurnAddress & {
 const RECENT = 20;
 const READS_AT_ONCE = 4;
 const RETRY_MS = 3_000;
+const STABLE_PANE_ID = /^p-[a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]$/;
 const STATE_TEXT: Record<string, string> = {
   working: 'started working', blocked: 'needs attention', done: 'finished a turn',
   idle: 'went idle', error: 'ended with an error', asking: 'asked a question',
@@ -23,7 +24,7 @@ const STATE_TEXT: Record<string, string> = {
 function senderKey(label: string, cards: Card[], byPane: ReadonlyMap<string, Card>): string | null {
   const address = label.startsWith('pane:') ? label.slice(5) : label;
   if (/^%\d+$/.test(address)) return byPane.get(address)?.key ?? null;
-  if (/^p-[a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]$/.test(address)) {
+  if (STABLE_PANE_ID.test(address)) {
     return cards.find((card) => card.pane?.roostId === address)?.key ?? null;
   }
   const exact = cards.filter((card) => card.name === label);
@@ -138,13 +139,18 @@ export class GraphSource {
         id: `${id}:finished`, at: fanout.endedAt, node: senderKey(owner, open, byPane), text: 'fan-out finished', detail: owner,
       });
     }
-    // When roost also records the fan-out's first prompt as a numbered send,
-    // its worker edge already describes that same dispatch.
-    const fanoutStarts = new Set([...latest.values()].map(({ label, to }) => JSON.stringify([label, to])));
+    // The manifest can give a bare stable ID while the worker's first
+    // turn prefixes it with "pane:". Both records describe the same dispatch.
+    const fanoutStartKey = (label: string, to: string) => {
+      const address = label.slice(5);
+      const owner = label.startsWith('pane:') && STABLE_PANE_ID.test(address) ? address : label;
+      return JSON.stringify([owner, to]);
+    };
+    const fanoutStarts = new Set([...latest.values()].map(({ label, to }) => fanoutStartKey(label, to)));
     for (const turn of this.turns.values()) {
       const to = byPane.get(turn.pane)?.key;
       if (!turn.sender || !to || (turn.startedAt === null && turn.endedAt === null)) continue;
-      if (turn.turn === 1 && fanoutStarts.has(JSON.stringify([turn.sender, to]))) continue;
+      if (turn.turn === 1 && fanoutStarts.has(fanoutStartKey(turn.sender, to))) continue;
       edge(turn.id, turn.pane, turn.sender, turn.startedAt ?? turn.endedAt!, turn.endedAt, 'send');
     }
     for (const e of this.recent) {

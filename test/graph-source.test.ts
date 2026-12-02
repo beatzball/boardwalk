@@ -92,6 +92,31 @@ describe('graph relationships', () => {
     }
   });
 
+  it('deduplicates a fan-out first turn when the owner labels have different spellings', async () => {
+    const id = 'f-abc-123';
+    const f = await fleet('pane:p-one-001-a', new Map([[id, 'p-one-001-a']]));
+    try {
+      f.stream.onLine(f.event());
+      await vi.waitFor(() => expect(f.source.snapshot(viewer).edges).toMatchObject([
+        { kind: 'send', from: f.sender.key, to: f.receiver.key },
+      ]));
+
+      f.stream.onFanout!({ ...f.event({ event: 'fanout-new', reason: id }), pane: null });
+      f.stream.onLine(f.event({ event: 'fanout-add', reason: `${id} worker` }));
+      await vi.waitFor(() => expect(f.source.snapshot(viewer).edges).toMatchObject([
+        { kind: 'fanout', from: f.sender.key, to: f.receiver.key },
+      ]));
+
+      f.stream.onLine(f.event({ turn: 2, from: 'done' }));
+      await vi.waitFor(() => expect(f.source.snapshot(viewer).edges).toMatchObject([
+        { kind: 'fanout', from: f.sender.key, to: f.receiver.key },
+        { kind: 'send', from: f.sender.key, to: f.receiver.key },
+      ]));
+    } finally {
+      f.source.stop();
+    }
+  });
+
   it('joins pane-less fan-out lifecycle events and worker events to the manifest owner', async () => {
     const id = 'f-abc-123';
     const f = await fleet('human', new Map([[id, 'pane:p-one-001-a']]));
