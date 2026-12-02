@@ -219,7 +219,16 @@ export type EventsEnd = 'server-stopped' | 'no-server' | 'cursor-lost' | 'bad-cu
 
 /** `roost events` read once, without `--follow`. */
 export type EventLog =
-  | { ok: true; lines: RoostEvent[]; cursor: string | null; skipped: number; warnings: FleetWarning[] }
+  | {
+      ok: true;
+      /** The lines for a pane. A `fanout-*` line with no pane is left out, and not counted in `skipped`. */
+      lines: RoostEvent[];
+      /** The last valid line's cursor, whether or not it is in `lines`; `null` when there was none. */
+      cursor: string | null;
+      /** Lines this board cannot read. */
+      skipped: number;
+      warnings: FleetWarning[];
+    }
   | { ok: false; end: EventsEnd; warnings: FleetWarning[] };
 
 /** `roost read --json` (spec section 5, end of last reply). */

@@ -238,6 +238,11 @@ export class FleetSource implements CardSource {
       onLine: (e) => {
         if (gen === this.gen) this.onLine(e, gen);
       },
+      // A fan-out line with no pane changes no card, but the cursor still
+      // moves past it, so a resume never starts before it (issue #63).
+      onUnused: (cursor) => {
+        if (gen === this.gen) this.cursor = cursor;
+      },
       onEnd: (end, warnings) => {
         if (gen === this.gen) this.onFollowEnd(end, warnings, gen);
       },

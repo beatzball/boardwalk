@@ -42,6 +42,7 @@ the run token with `0123456789ab`. The fleet reader's unit tests
 | `status-not-running.json` | `roost status --json` on a socket with no server |
 | `status-new-fields.json` | `status-fleet.json` with fields roost has never printed (at the top, on a pane, in a dialog) and a state the board does not know |
 | `status-no-identity.json` | written by hand: a document without the fields roost added after its first `status --json` (the identity fields, the stable ID, the worktree) |
+| `events-fanout.ndjson` | `roost events`, as printed by roost 0.16.0 on another throwaway server with `ROOST_FANOUT_GRACE=0`, after `roost fanout new`, two `fanout add --no-prompt` workers running `/bin/sh`, the second one's pane killed, `fanout done` for the first, `fanout wait` and `fanout forget`. A third worker, `ghost`, is the folder and `claimed` file that an `add` stopped between its claim and its spawn leaves, made by hand so `wait` marks it gone having never started. Three lines have `"pane": null` (issue #63); `forget` writes none. Nothing in it needed replacing |
 
 ## `hooks/`
 

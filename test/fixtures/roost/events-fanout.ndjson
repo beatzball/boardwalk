@@ -1,0 +1,8 @@
+{"schema":1,"ts":1796188189,"server":"1796188189-45496","pane":null,"window":null,"session_id":null,"event":"fanout-new","from":null,"to":"adding","turn":null,"reason":"f-y9j-3zw","cursor":"1796188189-45674:1:181"}
+{"schema":1,"ts":1796188189,"server":"1796188189-45496","pane":"%1","window":"@1","session_id":null,"event":"fanout-add","from":null,"to":"unbadged","turn":null,"reason":"f-y9j-3zw one","cursor":"1796188189-45674:1:368"}
+{"schema":1,"ts":1796188189,"server":"1796188189-45496","pane":"%2","window":"@2","session_id":null,"event":"fanout-add","from":null,"to":"unbadged","turn":null,"reason":"f-y9j-3zw two","cursor":"1796188189-45674:1:555"}
+{"schema":1,"ts":1796188189,"server":"1796188189-45496","pane":"%2","window":"@2","session_id":null,"event":"closed","from":null,"to":null,"turn":null,"reason":"","cursor":"1796188189-45674:1:719"}
+{"schema":1,"ts":1796188191,"server":"1796188189-45496","pane":"%1","window":"@1","session_id":null,"event":"fanout-done","from":"unbadged","to":"done","turn":null,"reason":"f-y9j-3zw one","cursor":"1796188189-45674:1:909"}
+{"schema":1,"ts":1796188191,"server":"1796188189-45496","pane":null,"window":null,"session_id":null,"event":"fanout-gone","from":"unstarted","to":"gone","turn":null,"reason":"f-y9j-3zw ghost","cursor":"1796188189-45674:1:1102"}
+{"schema":1,"ts":1796188191,"server":"1796188189-45496","pane":"%2","window":null,"session_id":null,"event":"fanout-gone","from":"unbadged","to":"gone","turn":null,"reason":"f-y9j-3zw two","cursor":"1796188189-45674:1:1292"}
+{"schema":1,"ts":1796188191,"server":"1796188189-45496","pane":null,"window":null,"session_id":null,"event":"fanout-finish","from":"running","to":"done","turn":null,"reason":"f-y9j-3zw","cursor":"1796188189-45674:1:1479"}

@@ -9,6 +9,14 @@
  * schema, or lacks the fields a line always has is skipped and counted, never
  * thrown: one bad line must not stop the feed. A value the board does not
  * know (a new `event`, a new state) is kept as it is.
+ *
+ * One kind of valid line is skipped without being counted: a `fanout-*` line
+ * whose `pane` is `null` (roost 0.16.0: `fanout-new`, `fanout-finish`, and a
+ * worker that never started). It names no pane, so no card can use it, but
+ * it is not a line the board cannot read, and warning about it would put a
+ * false warning on the board after every fan-out (issue #63). Its cursor
+ * still counts: the reader resumes after the last line it was given, used or
+ * not (spec section 9, step 1).
  */
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
@@ -17,8 +25,15 @@ import { int, isObject, str } from './status.js';
 import type { RoostTarget } from './target.js';
 import type { EventLog, EventsEnd, FleetWarning, RoostEvent } from './types.js';
 
-/** Parse one line. `null` for a line that is not an event this board can read. */
-export function parseEvent(line: string): RoostEvent | null {
+/**
+ * One line, read. `event`: a line for a pane, which the model applies.
+ * `unused`: a valid line that names no pane (see the file comment); only its
+ * cursor matters.
+ */
+export type EventLine = { kind: 'event'; event: RoostEvent } | { kind: 'unused'; cursor: string };
+
+/** Read one line. `null` for a line this board cannot read. */
+export function readEventLine(line: string): EventLine | null {
   let doc: unknown;
   try {
     doc = JSON.parse(line);
@@ -28,23 +43,36 @@ export function parseEvent(line: string): RoostEvent | null {
   if (!isObject(doc) || doc.schema !== 1) return null;
   const ts = int(doc.ts);
   const server = str(doc.server);
-  const pane = str(doc.pane);
   const event = str(doc.event);
   const cursor = str(doc.cursor);
-  if (ts === null || !server || !pane || !event || !cursor) return null;
+  if (ts === null || !server || !event || !cursor) return null;
+  // `null`, not missing: roost writes the key on every line, and a null pane
+  // only on a `fanout-*` line. Anything else without a pane stays unreadable.
+  if (doc.pane === null && event.startsWith('fanout-')) return { kind: 'unused', cursor };
+  const pane = str(doc.pane);
+  if (!pane) return null;
   return {
-    ts,
-    server,
-    pane,
-    window: str(doc.window),
-    sessionId: str(doc.session_id),
-    event,
-    from: str(doc.from),
-    to: str(doc.to),
-    turn: int(doc.turn),
-    reason: str(doc.reason) ?? '',
-    cursor,
+    kind: 'event',
+    event: {
+      ts,
+      server,
+      pane,
+      window: str(doc.window),
+      sessionId: str(doc.session_id),
+      event,
+      from: str(doc.from),
+      to: str(doc.to),
+      turn: int(doc.turn),
+      reason: str(doc.reason) ?? '',
+      cursor,
+    },
   };
+}
+
+/** One line as an event, or `null` for a line that is not one: unreadable, or unused. */
+export function parseEvent(line: string): RoostEvent | null {
+  const r = readEventLine(line);
+  return r?.kind === 'event' ? r.event : null;
 }
 
 /** The arguments for an events call. A cursor is passed as one argument, after its flag. */
@@ -96,16 +124,24 @@ export async function readEventLog(target: RoostTarget, since?: string | null, t
   }
   const lines: RoostEvent[] = [];
   let skipped = 0;
+  let cursor: string | null = null;
   for (const line of r.stdout.split('\n')) {
     if (!line.trim()) continue;
-    const e = parseEvent(line);
-    if (e) lines.push(e);
-    else skipped += 1;
+    const read = readEventLine(line);
+    if (!read) {
+      skipped += 1;
+    } else if (read.kind === 'event') {
+      lines.push(read.event);
+      cursor = read.event.cursor;
+    } else {
+      // Not applied, not counted, but the follow starts after it.
+      cursor = read.cursor;
+    }
   }
   const warnings: FleetWarning[] = skipped
     ? [{ code: 'read-failed', text: `roost events gave ${skipped} line(s) this board cannot read; they were skipped` }]
     : [];
-  return { ok: true, lines, cursor: lines.length ? lines[lines.length - 1]!.cursor : null, skipped, warnings };
+  return { ok: true, lines, cursor, skipped, warnings };
 }
 
 export interface FollowOptions {
@@ -113,6 +149,11 @@ export interface FollowOptions {
   since?: string | null;
   /** One line, as it arrives. */
   onLine: (e: RoostEvent) => void;
+  /**
+   * A valid line the board does not use (a `fanout-*` line with no pane):
+   * only its cursor, so the caller's cursor moves past it. No warning.
+   */
+  onUnused?: (cursor: string) => void;
   /** A line that could not be read; the follow goes on. */
   onSkip?: (line: string) => void;
   /** Called once, when the follow ends for any reason. */
@@ -162,9 +203,10 @@ export function followEvents(target: RoostTarget, opts: FollowOptions): Follow {
       const line = partial.slice(0, nl);
       partial = partial.slice(nl + 1);
       if (!line.trim()) continue;
-      const e = parseEvent(line);
-      if (e) opts.onLine(e);
-      else opts.onSkip?.(line);
+      const read = readEventLine(line);
+      if (!read) opts.onSkip?.(line);
+      else if (read.kind === 'event') opts.onLine(read.event);
+      else opts.onUnused?.(read.cursor);
     }
     if (partial.length > OUTPUT_CAP) {
       overCap = true;

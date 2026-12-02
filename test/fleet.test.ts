@@ -3,7 +3,8 @@
  *
  * The documents under test/fixtures/roost were printed by roost 0.15.1 on a
  * throwaway server with fake agents (test/lib), with the temp folder and the
- * run token replaced; see test/fixtures/README.md. Three are edited from that
+ * run token replaced; see test/fixtures/README.md. events-fanout.ndjson was
+ * printed by roost 0.16.0, after a fan-out. Three are edited from that
  * recording: one with fields and a state this board has never seen, one
  * with no server running, and one with none of the fields roost added after
  * its first `status --json`.
@@ -19,7 +20,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createFleetReader, isCardPane, isKnownState, roostTarget, type FleetPane } from '../server/fleet/index.js';
-import { endOf, parseEvent } from '../server/fleet/events.js';
+import { endOf, parseEvent, readEventLine } from '../server/fleet/events.js';
 import { backgroundOf, optionsFormat, parseOptions } from '../server/fleet/options.js';
 import { findOnPath, outsideOf, parseAgents } from '../server/fleet/outside.js';
 import { parseReply } from '../server/fleet/reply.js';
@@ -234,6 +235,49 @@ describe('roost events lines', () => {
     expect(parseEvent(JSON.stringify({ ...line, schema: 2 }))).toBeNull();
     expect(parseEvent(JSON.stringify({ ...line, cursor: undefined }))).toBeNull();
     expect(parseEvent('{"schema":1')).toBeNull();
+  });
+
+  it('reads the recorded fan-out lines of roost 0.16.0: one that names a pane is an event, one with a null pane is unused', () => {
+    const read = fixture('events-fanout.ndjson').trim().split('\n').map(readEventLine);
+    expect(read.map((r) => (r?.kind === 'event' ? `${r.event.event} ${r.event.pane}` : r?.kind ?? 'unreadable'))).toEqual([
+      'unused', // fanout-new
+      'fanout-add %1',
+      'fanout-add %2',
+      'closed %2',
+      'fanout-done %1',
+      'unused', // fanout-gone for a worker that never started
+      'fanout-gone %2',
+      'unused', // fanout-finish
+    ]);
+    expect(read[0]).toEqual({ kind: 'unused', cursor: '1796188189-45674:1:181' });
+    // A worker whose pane had closed: the line names the pane and no window.
+    expect(read[6]).toEqual({
+      kind: 'event',
+      event: {
+        ts: 1796188191,
+        server: '1796188189-45496',
+        pane: '%2',
+        window: null,
+        sessionId: null,
+        event: 'fanout-gone',
+        from: 'unbadged',
+        to: 'gone',
+        turn: null,
+        reason: 'f-y9j-3zw two',
+        cursor: '1796188189-45674:1:1292',
+      },
+    });
+    expect(parseEvent(fixture('events-fanout.ndjson').split('\n')[0]!)).toBeNull();
+  });
+
+  it('still cannot read a line with no pane that is not a fan-out line, or one that leaves the pane out', () => {
+    const line = JSON.parse(fixture('events-fanout.ndjson').split('\n')[0]!);
+    expect(readEventLine(JSON.stringify(line))).toMatchObject({ kind: 'unused' });
+    expect(readEventLine(JSON.stringify({ ...line, event: 'state' }))).toBeNull();
+    expect(readEventLine(JSON.stringify({ ...line, pane: undefined }))).toBeNull();
+    expect(readEventLine(JSON.stringify({ ...line, pane: '' }))).toBeNull();
+    expect(readEventLine(JSON.stringify({ ...line, cursor: undefined }))).toBeNull();
+    expect(readEventLine(JSON.stringify({ ...line, schema: 2 }))).toBeNull();
   });
 
   it.each([
@@ -618,6 +662,25 @@ describe('the reader', () => {
     expect(s.roostCalls()).toEqual(['events --since 1796183071-95434:1:1']);
   });
 
+  it('reads a log with fan-out lines without a warning, and keeps the cursor of the last line, used or not (issue #63)', async () => {
+    const s = standIns();
+    s.roost('events.out', fixture('events-fanout.ndjson'));
+    const log = await createFleetReader({ env: s.env() }).readEventLog();
+    expect(log).toMatchObject({ ok: true, skipped: 0, warnings: [] });
+    if (!log.ok) return;
+    expect(log.lines.map((e) => e.event)).toEqual(['fanout-add', 'fanout-add', 'closed', 'fanout-done', 'fanout-gone']);
+    // The last line is fanout-finish, which is not in `lines`: the follow starts after it.
+    expect(log.cursor).toBe('1796188189-45674:1:1479');
+  });
+
+  it('keeps the cursor of a log that holds only unused lines, and still warns about a line it cannot read', async () => {
+    const s = standIns();
+    s.roost('events.out', fixture('events-fanout.ndjson').split('\n')[0] + '\ngarbage\n');
+    const log = await createFleetReader({ env: s.env() }).readEventLog();
+    expect(log).toMatchObject({ ok: true, lines: [], cursor: '1796188189-45674:1:181', skipped: 1 });
+    expect(log.warnings.map((w) => w.code)).toEqual(['read-failed']);
+  });
+
   it.each([
     [2, 'roost events: no roost server is running on x.', 'no-server', ['roost-down']],
     [3, '', 'cursor-lost', []],
@@ -645,6 +708,32 @@ describe('the reader', () => {
     expect(lines).toEqual(['%1 working', '%2 working']);
     expect(end).toBe('server-stopped roost-down');
     expect(s.roostCalls()).toEqual(['events --since c1 --follow']);
+  });
+
+  it('follows a fan-out line with no pane quietly, and hands on its cursor (issue #63)', async () => {
+    const s = standIns();
+    s.roost('events.out', fixture('events-fanout.ndjson') + 'garbage\n');
+    const got: string[] = [];
+    const end = await new Promise<string>((resolve) => {
+      createFleetReader({ env: s.env() }).followEvents({
+        onLine: (e) => got.push(`line ${e.event} ${e.pane}`),
+        onUnused: (cursor) => got.push(`unused ${cursor}`),
+        onSkip: (line) => got.push(`skip ${line}`),
+        onEnd: (why, warnings) => resolve(`${why} ${warnings.map((w) => w.code).join(',')}`),
+      });
+    });
+    expect(got).toEqual([
+      'unused 1796188189-45674:1:181',
+      'line fanout-add %1',
+      'line fanout-add %2',
+      'line closed %2',
+      'line fanout-done %1',
+      'unused 1796188189-45674:1:1102',
+      'line fanout-gone %2',
+      'unused 1796188189-45674:1:1479',
+      'skip garbage',
+    ]);
+    expect(end).toBe('server-stopped roost-down');
   });
 
   it('stops a follow when asked', async () => {
