@@ -78,15 +78,33 @@ done
 # were too few: the first run with six found them by chance in a busy
 # real ~/.claude/history.jsonl. Twelve still fit a socket path.
 token="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-run="$(mktemp -d "/tmp/bwc-$token.XXXXXX")" || exit 1
-run="$(cd -P "$run" && pwd)"
+[[ "$token" =~ ^[0-9a-f]{12}$ ]] || { echo "with-canary: could not make a run token. Nothing was run." >&2; exit 1; }
+made="$(mktemp -d "/tmp/bwc-$token.XXXXXX")" || { echo "with-canary: could not make the run folder. Nothing was run." >&2; exit 1; }
+run="$(cd -P "$made" && pwd)" || { rm -rf "$made"; echo "with-canary: could not resolve $made. Nothing was run." >&2; exit 1; }
 canary="$run/canary"
-mkdir -p "$canary/home" "$run/scratch" "$run/tmux"
-chmod 700 "$run/tmux"
-touch "$run/start"
+
+# Setup fails closed: any step that does not succeed ends the wrapper before
+# the suite starts, and removes what it made.
+setup_failed() { # setup_failed WHAT
+  echo "with-canary: $1. Nothing was run." >&2
+  rm -rf "$run"
+  exit 1
+}
+mkdir -p "$canary/home" "$run/scratch" "$run/tmux" || setup_failed "could not make the run's folders in $run"
+chmod 700 "$run/tmux" || setup_failed "could not make $run/tmux private"
+touch "$run/start" || setup_failed "could not make the start marker in $run"
 # The marker's own time can round down below a write made in the same
 # second, never above it, so a leak is not missed; at worst a write from the
 # second before the run is searched for the token, and cannot hold it.
+
+# The last thing before the suite starts. Without its own TMUX_TMPDIR, tmux
+# uses the real /tmp/tmux-<uid>/, and a bare roost call reaches the live
+# server, so a folder that is missing, is not a folder (a link to one is not
+# accepted either), or is not ours stops the run here.
+# test/integration/canary.test.ts forces each with a broken mkdir.
+if [ ! -d "$run/tmux" ] || [ -L "$run/tmux" ] || [ ! -O "$run/tmux" ]; then
+  setup_failed "the run's TMUX_TMPDIR ($run/tmux) is missing, not a folder, or not ours"
+fi
 
 interrupted=0
 trap 'interrupted=1' INT TERM

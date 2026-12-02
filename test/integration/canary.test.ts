@@ -17,9 +17,14 @@
  *   catch it.
  * - starts-default-server.planted.ts starts a tmux server where a bare
  *   `roost` would, and leaves it. The wrapper must end it and fail the run.
+ *
+ * And the wrapper fails closed: with a broken `mkdir` first on PATH, so the
+ * run's own TMUX_TMPDIR is not made, or is missing, or is a file, it must
+ * stop before the command starts. Without that folder, tmux uses the real
+ * one, where the live server is.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { run } from '../lib/roost-server.js';
@@ -34,13 +39,48 @@ const fakeRealHome = mkdtempSync('/tmp/bw-fakehome-');
 // for that alone.
 const handBack = mkdtempSync('/tmp/bw-handback-');
 
+// A broken mkdir, first on PATH for the fail-closed cases. BOARDWALK_FAKE_MKDIR
+// says how it breaks; `works` is the control, so a run that stops is stopped
+// by the wrapper's check and not by this script.
+const fakeBin = mkdtempSync('/tmp/bw-fakebin-');
+writeFileSync(
+  path.join(fakeBin, 'mkdir'),
+  `#!/bin/sh
+case "$BOARDWALK_FAKE_MKDIR" in
+  fails) echo "mkdir: planted failure" >&2; exit 1 ;;
+esac
+for a in "$@"; do
+  case "$a" in
+    -*) continue ;;
+    */tmux)
+      case "$BOARDWALK_FAKE_MKDIR" in
+        skips-tmux) continue ;;
+        tmux-is-a-file) : > "$a"; continue ;;
+        tmux-is-a-link) /bin/mkdir -p "$a.real" && ln -s "$a.real" "$a"; continue ;;
+      esac ;;
+  esac
+  /bin/mkdir -p "$a" || exit 1
+done
+`,
+);
+chmodSync(path.join(fakeBin, 'mkdir'), 0o755);
+
 afterAll(() => {
   rmSync(fakeRealHome, { recursive: true, force: true });
   rmSync(handBack, { recursive: true, force: true });
+  rmSync(fakeBin, { recursive: true, force: true });
 });
 
 function plantedRun(file: string, extra: NodeJS.ProcessEnv = {}) {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeRealHome, BOARDWALK_PLANTED: '1', ...extra };
+  return run(WRAPPER, [VITEST, 'run', '--config', 'vitest.planted.config.ts', `test/planted/${file}`], {
+    env: wrapperEnv({ BOARDWALK_PLANTED: '1', ...extra }),
+    timeoutMs: 110_000,
+  });
+}
+
+/** The environment of a developer's shell, with HOME at fakeRealHome. */
+function wrapperEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeRealHome, ...extra };
   // What the outer wrapper set for this run is cleared, so the inner one
   // derives every real place from HOME, as on a developer's machine.
   for (const k of [
@@ -64,10 +104,16 @@ function plantedRun(file: string, extra: NodeJS.ProcessEnv = {}) {
   ]) {
     delete env[k];
   }
-  return run(WRAPPER, [VITEST, 'run', '--config', 'vitest.planted.config.ts', `test/planted/${file}`], {
-    env,
-    timeoutMs: 110_000,
+  return env;
+}
+
+/** The wrapper around a command that only leaves a mark, with a broken mkdir. */
+async function withBrokenMkdir(how: 'works' | 'fails' | 'skips-tmux' | 'tmux-is-a-file' | 'tmux-is-a-link') {
+  const mark = path.join(handBack, `ran-${how}`);
+  const r = await run(WRAPPER, ['/bin/sh', '-c', ': > "$0"', mark], {
+    env: wrapperEnv({ PATH: `${fakeBin}:${process.env.PATH ?? ''}`, BOARDWALK_FAKE_MKDIR: how }),
   });
+  return { ...r, ran: existsSync(mark) };
 }
 
 describe('scripts/with-canary', () => {
@@ -89,6 +135,28 @@ describe('scripts/with-canary', () => {
     const r = await plantedRun('writes-token.planted.ts');
     expect(r.stdout).toMatch(/1 passed/);
     expect(r.stderr).toContain(`${fakeRealHome}/.local/state/roost/panes/planted.txt`);
+    expect(r.code).toBe(1);
+  });
+
+  it('planted control: runs the command when the broken mkdir works', async () => {
+    const r = await withBrokenMkdir('works');
+    expect(r.stderr).toBe('');
+    expect(r.ran).toBe(true);
+    expect(r.code).toBe(0);
+  });
+
+  it.each([
+    ['fails', /could not make the run's folders/],
+    // chmod finds the folder missing first; the check before the suite is
+    // the one the file and the link reach.
+    ['skips-tmux', /could not make .*\/tmux private/],
+    ['tmux-is-a-file', /TMUX_TMPDIR \(.*\/tmux\) is missing, not a folder, or not ours/],
+    ['tmux-is-a-link', /TMUX_TMPDIR \(.*\/tmux\) is missing, not a folder, or not ours/],
+  ] as const)('stops before the command when mkdir %s', async (how, says) => {
+    const r = await withBrokenMkdir(how);
+    expect(r.stderr).toMatch(says);
+    expect(r.stderr).toMatch(/Nothing was run\./);
+    expect(r.ran).toBe(false);
     expect(r.code).toBe(1);
   });
 
