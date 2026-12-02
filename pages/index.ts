@@ -6,7 +6,7 @@ import type { PageBoard } from '../board/card.js';
 import { decodePageBoard, loadPageBoard } from '../board/page-board.js';
 import type { BoardView } from '../board/feed-client.js';
 import { joinFeed, type Membership } from '../board/feed-browser.js';
-import { tokens } from '../components/tokens.js';
+import { PAGE_HEAD, tokens } from '../components/tokens.js';
 import '../components/bw-board.js';
 
 /**
@@ -19,17 +19,6 @@ export const pageData = definePageData(async (event) => ({
   seoTitle: 'boardwalk',
   seoHead: PAGE_HEAD,
 }));
-
-/**
- * The page outside the board's shadow root: no margin round the board, and
- * the board's own background under it (the same two colours as --bw-bg in
- * components/tokens.ts), so a page longer than the board is not white.
- * `color-scheme` lets the browser draw its own parts dark too.
- */
-const PAGE_HEAD =
-  '<meta name="color-scheme" content="light dark" />' +
-  '<style>html,body{margin:0;background:#e7ecea}' +
-  '@media (prefers-color-scheme:dark){html,body{background:#11191c}}</style>';
 
 const NO_BOARD: PageBoard = {
   model: '',

@@ -11,6 +11,7 @@ import {
   dirText,
   harnessText,
   nameText,
+  plainMarks,
   projectText,
   promptText,
   reasonText,
@@ -70,6 +71,45 @@ describe('what a card shows when a field is unknown', () => {
   it('a reason the truth table gives is shown as it is', () => {
     expect(reasonText(card({ chip: 'failed', reason: 'API error (overloaded)' }))).toBe('API error (overloaded)');
     expect(reasonText(card({ chip: 'working', reason: null }))).toBeNull();
+  });
+
+  it("a WAITING card's question is shown without its Markdown marks (#77)", () => {
+    // A peck's first question is always bold.
+    expect(reasonText(card({ chip: 'waiting', reason: '**Q1 · How many retries**' }))).toBe('Q1 · How many retries');
+    expect(reasonText(card({ chip: 'waiting', reason: '**Shall I merge it?**' }))).toBe('Shall I merge it?');
+    expect(reasonText(card({ chip: 'waiting', reason: 'Run `npm test` *again*, or _stop_?' }))).toBe(
+      'Run npm test again, or stop?',
+    );
+  });
+
+  it('every other reason keeps its marks: a dialog command reaches the person unchanged', () => {
+    expect(reasonText(card({ chip: 'needs-you', reason: 'Bash: rm *.log **/*.tmp' }))).toBe('Bash: rm *.log **/*.tmp');
+    expect(reasonText(card({ chip: 'failed', reason: 'API error (`overloaded`)' }))).toBe('API error (`overloaded`)');
+  });
+
+  it('plainMarks drops the marks of bold, italic and code, and leaves a mark that opens nothing', () => {
+    expect(plainMarks('**bold** and __bold__')).toBe('bold and bold');
+    expect(plainMarks('*it* and _it_')).toBe('it and it');
+    expect(plainMarks('`code`')).toBe('code');
+    // Inside a code span nothing is a mark.
+    expect(plainMarks('Should I run `ls **/*.ts` now?')).toBe('Should I run ls **/*.ts now?');
+    // Marks that open nothing stay.
+    expect(plainMarks('is a * b the same as b * a?')).toBe('is a * b the same as b * a?');
+    expect(plainMarks('rename snake_case_name?')).toBe('rename snake_case_name?');
+    expect(plainMarks('** not bold **')).toBe('** not bold **');
+    expect(plainMarks('a lone ` backtick?')).toBe('a lone ` backtick?');
+  });
+
+  it('plainMarks reads the whole line: bold or italic around a code span loses its marks too', () => {
+    // A peck question that names a command (PR #85 review).
+    expect(plainMarks('**Q1 · What about `npm test`**')).toBe('Q1 · What about npm test');
+    expect(reasonText(card({ chip: 'waiting', reason: '**Q1 · What about `npm test`**' }))).toBe(
+      'Q1 · What about npm test',
+    );
+    expect(plainMarks('*run `ls **/*.ts` first?*')).toBe('run ls **/*.ts first?');
+    expect(plainMarks('_`a_b`_ or `c` and **`d`**?')).toBe('a_b or c and d?');
+    // A line that already holds a placeholder character is left as written.
+    expect(plainMarks('**odd \uE000 line**')).toBe('**odd \uE000 line**');
   });
 
   it('context: the token count with no bar when the window is unknown; nothing with no count', () => {

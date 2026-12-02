@@ -6,7 +6,7 @@ import { afterEarlier, afterNewest, conversationMark, type CardDetail } from '..
 import { joinFeed, type Membership } from '../../board/feed-browser.js';
 import { decodePageDetail, failedDetail, keyFromParam, loadPageDetail } from '../../board/page-detail.js';
 import { cardDetail, earlierMessages } from '../../server/board/detail.server.js';
-import { tokens } from '../../components/tokens.js';
+import { PAGE_HEAD, tokens } from '../../components/tokens.js';
 import '../../components/bw-detail.js';
 
 /**
@@ -28,12 +28,6 @@ export const pageData = definePageData(async (event) => ({
   seoTitle: 'boardwalk: conversation',
   seoHead: PAGE_HEAD,
 }));
-
-/** The same page background as the board's (pages/index.ts says why). */
-const PAGE_HEAD =
-  '<meta name="color-scheme" content="light dark" />' +
-  '<style>html,body{margin:0;background:#e7ecea}' +
-  '@media (prefers-color-scheme:dark){html,body{background:#11191c}}</style>';
 
 /** A burst of card lines makes one read, this long after the first. */
 const READ_AFTER_MS = 150;
