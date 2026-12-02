@@ -83,8 +83,46 @@ const percentile = (xs, p) => {
   return v === undefined || v === Infinity ? 'none' : `${Math.round(v / 1024)}K`;
 };
 
-/** The spec's question test, section 7. */
-const endsOnQuestion = (t) => (t.replace(/\s+$/, '').split('\n').at(-1) ?? '').replace(/[\s*_)`]+$/, '').endsWith('?');
+/** The question test as first written (card spec, section 7, until 2026-12-02): the last line only. */
+const endsOnQuestionBefore = (t) => {
+  const last = t.trimEnd();
+  const line = last.slice(last.lastIndexOf('\n') + 1);
+  let end = line.length;
+  while (end > 0 && (line[end - 1].trim() === '' || '*_)`'.includes(line[end - 1]))) end--;
+  return end > 0 && line[end - 1] === '?';
+};
+
+/**
+ * The question test since 2026-12-02 (#28), as server/transcript/text.ts has
+ * it: skip trailing list items, then a trailing note in round brackets, then
+ * test the last line. Kept in step with that file by hand.
+ */
+const endsOnQuestion = (t) => {
+  const lines = t.split('\n');
+  let i = lines.length - 1;
+  const blank = () => lines[i].trim() === '';
+  const item = () => /^\s*(?:[-*] |\d+\. )/.test(lines[i]);
+  while (i >= 0 && (blank() || item())) i--;
+  if (i < 0) return false;
+  let line = lines[i];
+  let end = line.length;
+  while (end > 0 && (line[end - 1].trim() === '' || '*_'.includes(line[end - 1]))) end--;
+  if (line[end - 1] === ')') {
+    for (let k = end - 1, depth = 0; k >= 0; k--) {
+      if (line[k] === ')') depth++;
+      else if (line[k] === '(' && --depth === 0) {
+        line = line.slice(0, k);
+        break;
+      }
+    }
+  }
+  if (line.trim() === '') {
+    for (i--; i >= 0 && blank(); i--);
+    if (i < 0) return false;
+    line = lines[i];
+  }
+  return endsOnQuestionBefore(line);
+};
 
 function claude() {
   const files = newest(path.join(os.homedir(), '.claude', 'projects'), { depth: 1 });
@@ -100,6 +138,7 @@ function claude() {
   let queueLeft = 0;
   let finished = 0;
   let question = 0;
+  let questionBefore = 0;
   let nearMiss = 0;
   for (const f of files) {
     const recs = tailRecords(f);
@@ -145,6 +184,7 @@ function claude() {
           const text = (x.message?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
           if (!text) continue;
           finished++;
+          if (endsOnQuestionBefore(text)) questionBefore++;
           if (endsOnQuestion(text)) question++;
           else if (/\?/.test(text.replace(/\s+$/, '').split('\n').slice(-3).join('\n'))) nearMiss++;
           break;
@@ -161,7 +201,7 @@ function claude() {
   console.log(`  as a FIFO: ${queueUnderflow} dequeues of an empty queue, ${queueLeft} left queued at the end`);
   turnEnds.print('the three records before turn_duration');
   console.log(`\nusage: ${usageMessages} messages with usage, ${usageDiffer} records whose usage differs from the first of its message`);
-  console.log(`question test: ${finished} finished turns, ${question} end on a question, ${nearMiss} more have "?" in their last 3 lines`);
+  console.log(`question test: ${finished} finished turns, ${question} end on a question (${questionBefore} by the rule before #28), ${nearMiss} more have "?" in their last 3 lines`);
 
   // How far from the end each record a card needs lies, in transcripts over 1 MiB.
   const big = newest(path.join(os.homedir(), '.claude', 'projects'), { depth: 1, minSize: 1 << 20 }).slice(0, 120);

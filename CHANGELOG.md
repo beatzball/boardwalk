@@ -22,3 +22,5 @@ the conventions the code will follow.
   (name, directory, branch, last prompt and reply, context use, turn state,
   the tool call it waits on, queued prompts, API errors), and the
   conversation a page at a time. It reads only the end of a large file.
+- The question test now counts a reply that asks its question and then
+  lists the answers, or adds a note in brackets (#28).

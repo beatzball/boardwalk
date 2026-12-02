@@ -11,6 +11,7 @@ import {
   claudeSubagents,
   contextWindow,
   endsOnQuestion,
+  questionLine,
   readsTranscript,
   summariseClaude,
   summariseCodex,
@@ -18,7 +19,7 @@ import {
   type TranscriptSummary,
 } from '../server/transcript/index.js';
 import { codexHomeOf, rolloutSessionId } from '../server/transcript/codex.js';
-import { queuedPrompts } from '../server/transcript/claude.js';
+import { ClaudeSummary, queuedPrompts } from '../server/transcript/claude.js';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/transcripts/', import.meta.url));
 const claude = (name: string) => summariseClaude(join(FIXTURES, 'claude', name));
@@ -122,7 +123,6 @@ describe('Claude Code: a turn that is running', () => {
   });
 
   it('takes the window from the full model name when the one asked for is an alias', async () => {
-    const { ClaudeSummary } = await import('../server/transcript/claude.js');
     const b = new ClaudeSummary();
     b.push({
       type: 'assistant',
@@ -403,23 +403,57 @@ describe('a transcript that cannot be read', () => {
   });
 });
 
-describe('the question test (card spec, section 7)', () => {
+describe('the question test (card spec, section 7; changed 2026-12-02, #28)', () => {
   it.each([
     ['Shall I merge it?', true],
     ['Shall I merge it?\n\n\n', true],
     ['**Shall I merge it?**', true],
-    ['Merge it (or wait?)', true],
     ['Run `npm test?`', true],
     ['_Ready?_  ', true],
     ['Is it done? Yes.', false],
     ['Done.', false],
-    ['Want me to?\n\n- yes\n- no', false],
     ['', false],
+    // The cases in #28: a question followed by its options, or by a note in brackets.
+    ['Shall I merge it?\n\n- yes, now\n- no, wait for CI', true],
+    ['Want me to push it? (It is not pushed yet.)', true],
+    ['Want me to?\n\n- yes\n- no', true],
+    // A closing sentence after the list is the last line, and it is no question.
+    ['Shall I merge it?\n\n- yes, now\n- no, wait for CI\n\nI will wait until then.', false],
+    ['Which one?\n1. the first\n2. the second', true],
+    ['Which one?\n  * nested\n    - deeper', true],
+    ['Want me to push it?\n\n(It is not pushed yet.)', true],
+    ['Push it? _(see (a) and (b))_', true],
+    ['- is this a question?\n- or this?', false],
+    ['Here is the list:\n- what is x?', false],
+    // A question inside the note is dropped with the note.
+    ['Merge it (or wait?)', false],
+    ['Push it? (see a', false],
   ])('%j ends on a question: %s', (text, expected) => {
     expect(endsOnQuestion(text)).toBe(expected);
   });
 
-  it('takes linear time on a very long run of spaces or marks', () => {
+  it('gives the line it found, which the card shows', () => {
+    expect(questionLine('Shall I merge it?\n\n- yes, now\n- no, wait for CI')).toBe('Shall I merge it?');
+    expect(questionLine('Want me to push it? (It is not pushed yet.)')).toBe('Want me to push it?');
+    expect(questionLine('**Shall I merge it?**\n')).toBe('**Shall I merge it?**');
+    expect(questionLine('Done.')).toBeNull();
+  });
+
+  it('shows the question line on the card, not the last list item', () => {
+    const b = new ClaudeSummary();
+    b.push({
+      type: 'assistant',
+      message: {
+        id: 'm',
+        model: 'claude-opus-5-5',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Tests pass.\n\nShall I merge it?\n\n- yes, now\n- no, wait for CI' }],
+      },
+    });
+    expect(b.finish().question).toBe('Shall I merge it?');
+  });
+
+  it('takes linear time on a very long run of spaces, marks, brackets or list items', () => {
     // A regular expression took 1.7 s on a run of 40,000 spaces, and four
     // times that for twice the run. These are 250,000 long.
     const run = 250_000;
@@ -428,9 +462,15 @@ describe('the question test (card spec, section 7)', () => {
       [`a${' '.repeat(run)}b`, false],
       [`Is it?${' *_)`'.repeat(run / 5)}`, true],
       [`Done.${'\n \t'.repeat(run / 3)}`, false],
+      [`Pick one?\n${'- an option\n'.repeat(run / 12)}`, true],
+      [`Pick one?\n${' '.repeat(run)}- an option`, true],
+      [`Push it? ${'('.repeat(run)}${')'.repeat(run)}`, true],
+      [`Push it? ${')'.repeat(run)}`, true],
+      [`Push it ${'('.repeat(run)}`, false],
+      [`${'1'.repeat(run)}. a?`, false],
     ];
     const t = performance.now();
-    for (const [text, expected] of cases) expect(endsOnQuestion(text)).toBe(expected);
+    for (const [text, expected] of cases) expect(endsOnQuestion(text), text.slice(0, 20)).toBe(expected);
     expect(performance.now() - t).toBeLessThan(100);
   });
 });

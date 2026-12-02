@@ -10,7 +10,7 @@
 import { basename, dirname, join } from 'node:path';
 import { unknownSummary } from './claude.js';
 import { firstLine, linesBackward, openTranscript, parseLine, TAIL_STEP } from './tail.js';
-import { endsOnQuestion, epochSeconds, firstChars, lastChars, lastLine, PROMPT_CHARS, REPLY_CHARS } from './text.js';
+import { epochSeconds, firstChars, lastChars, PROMPT_CHARS, questionLine, REPLY_CHARS } from './text.js';
 import type { PendingTool, Question, TranscriptSummary } from './types.js';
 
 type Rec = Record<string, unknown>;
@@ -219,9 +219,8 @@ export class CodexSummary {
     if (s.context && s.context.window === null) s.context.window = this.windowFromTurn;
     if (s.reply) {
       s.reply.final = s.turn === 'over' && this.replyInLastTurn;
-      if (s.reply.final && this.replyFull !== null && endsOnQuestion(this.replyFull)) {
-        s.question = lastChars(lastLine(this.replyFull), REPLY_CHARS);
-      }
+      const question = s.reply.final && this.replyFull !== null ? questionLine(this.replyFull) : null;
+      if (question !== null) s.question = lastChars(question, REPLY_CHARS);
     }
     s.pending = s.turn === null ? null : s.turn === 'running' ? [...this.pendingNewestFirst].reverse() : [];
     return s;
