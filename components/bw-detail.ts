@@ -1,7 +1,13 @@
 /**
  * The card detail (issue #8): the card's name and state, then its whole
- * conversation, oldest first, with a button for the messages before the
- * newest page.
+ * conversation, newest first (#88), with a button at the bottom for the
+ * messages before the newest page.
+ *
+ * A new message goes in at the top. When the reader has scrolled down from
+ * the newest message, the page scrolls by as much as the messages above
+ * moved, so what they are reading stays where it was. The page does this
+ * itself, not through the browser's scroll anchoring, which not every
+ * browser has.
  *
  * Read-only: nothing here acts on an agent. The agent's words arrive as HTML
  * the server rendered from Markdown with raw HTML escaped
@@ -15,8 +21,9 @@
  * and motion come from components/tokens.ts, as do the live pill, the
  * notices and the state colours of the head, which the board shares.
  */
-import { LitElement, css, html, nothing } from 'lit';
+import { LitElement, css, html, isServer, nothing, type PropertyValues } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import type { Warning } from '../board/card.js';
 import type { CardDetail, DetailMessage, OtherRead } from '../board/detail.js';
@@ -90,6 +97,9 @@ export const detailStyles = css`
     margin: 0 auto;
     padding: var(--bw-space-5) var(--bw-space-6) 3rem;
     font-size: var(--bw-text-m);
+    /* The page keeps the reader's place itself (see the file comment); the
+       browser's own anchoring would move it a second time. */
+    overflow-anchor: none;
   }
   p { margin: 0; }
   a {
@@ -170,7 +180,7 @@ export const detailStyles = css`
   }
 
   .earlier {
-    margin: 0 0 var(--bw-space-3);
+    margin: var(--bw-space-4) 0 0;
   }
   button {
     padding: 0.35rem 0.9rem;
@@ -379,8 +389,42 @@ export class BwDetail extends LitElement {
   /** The board's address, with the session filter the card's link carried (issue #81). */
   @property({ attribute: false }) back = '/';
 
+  /** The message the reader was looking at before this update, and where its top was. */
+  private reading: { id: string; top: number } | null = null;
+
   private askEarlier(): void {
     this.dispatchEvent(new CustomEvent('bw-earlier', { bubbles: true, composed: true }));
+  }
+
+  /**
+   * The first message still in view, when the reader has scrolled down from
+   * the newest one: the top of the newest message is above the window. When
+   * the newest is in view, a new one goes in above it and pushes it down,
+   * where the reader sees it come.
+   */
+  private readingNow(): { id: string; top: number } | null {
+    const items = this.renderRoot.querySelectorAll<HTMLElement>('ol.messages > li');
+    if (items.length === 0 || items[0]!.getBoundingClientRect().top >= 0) return null;
+    for (const li of items) {
+      const box = li.getBoundingClientRect();
+      if (box.bottom > 0 && li.dataset.id !== undefined) return { id: li.dataset.id, top: box.top };
+    }
+    return null;
+  }
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (isServer || !this.hasUpdated || !changed.has('detail')) return;
+    this.reading = this.readingNow();
+  }
+
+  protected updated(): void {
+    const was = this.reading;
+    this.reading = null;
+    if (!was) return;
+    const li = [...this.renderRoot.querySelectorAll<HTMLElement>('ol.messages > li')].find((el) => el.dataset.id === was.id);
+    if (!li) return;
+    const moved = li.getBoundingClientRect().top - was.top;
+    if (moved !== 0) window.scrollBy({ top: moved, behavior: 'instant' });
   }
 
   private message(m: DetailMessage, harness: string | null) {
@@ -438,6 +482,27 @@ export class BwDetail extends LitElement {
         ${status ? html`<p class="status">${status}</p>` : nothing}
       </section>
       <section class="conversation" aria-label="Conversation">
+        ${d.notes.length ? html`<ul class="notes">${d.notes.map((n) => html`<li>${n}</li>`)}</ul>` : nothing}
+        ${d.messages.length
+          ? html`<ol class="messages" aria-label="Messages">
+              ${repeat(
+                [...d.messages].reverse(),
+                (m) => m.id,
+                (m) => this.message(m, card?.harness ?? null),
+              )}
+            </ol>`
+          : nothing}
+        ${
+          // Below the list, never above it: an earlier turn's reply, shown
+          // whole while the next turn runs, would push the newest message
+          // out of view (review of #96).
+          d.other
+            ? html`<section class="other" aria-label=${d.other.kind === 'screen' ? 'Screen' : 'Earlier reply'}>
+                <p>${otherLabel(d.other)}</p>
+                <pre class="sensitive">${d.other.text}</pre>
+              </section>`
+            : nothing
+        }
         ${d.before !== null
           ? html`<p class="earlier">
               <button type="button" ?disabled=${this.loadingEarlier} @click=${() => this.askEarlier()}>
@@ -445,18 +510,6 @@ export class BwDetail extends LitElement {
               </button>
             </p>`
           : nothing}
-        ${d.messages.length
-          ? html`<ol class="messages" aria-label="Messages">
-              ${d.messages.map((m) => this.message(m, card?.harness ?? null))}
-            </ol>`
-          : nothing}
-        ${d.other
-          ? html`<section class="other" aria-label=${d.other.kind === 'screen' ? 'Screen' : 'Earlier reply'}>
-              <p>${otherLabel(d.other)}</p>
-              <pre class="sensitive">${d.other.text}</pre>
-            </section>`
-          : nothing}
-        ${d.notes.length ? html`<ul class="notes">${d.notes.map((n) => html`<li>${n}</li>`)}</ul>` : nothing}
       </section>
     `;
   }

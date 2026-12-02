@@ -138,12 +138,59 @@ describe('reading a card', () => {
   });
 
   it("roost records turn 5 before the transcript has it: turn 4's reply stays, and turn 5's goes after it", async () => {
-    const { s, c } = sourceWith();
+    // The badge changed after turn 4's prompt (at ..040): turn 5 ended.
+    const { s, c } = sourceWith({ since: 1_796_183_070 });
     const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: reply({ turn: 5, text: 'Deployed it.' }) }));
     expect(d.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', '50', '60', 'r5']);
     expect(d.messages[5]).toMatchObject({ at: 1_796_183_060, html: '<p>Merged the fix (from the transcript).</p>\n' });
     expect(d.messages[5]!.roost).toBeUndefined();
     expect(d.messages[6]).toMatchObject({ at: null, html: '<p>Deployed it.</p>\n', roost: { turn: 5 } });
+    expect(d.other).toBeNull();
+  });
+
+  it("roost's reply from an earlier turn takes that turn's place, never the end (#84)", async () => {
+    // roost's reply is turn 3's words; the transcript has turn 4 after it,
+    // over, and ended with other words: the evidence that roost's is older.
+    // The badge changed after turn 4's prompt, so time alone would call it new.
+    const ended = { text: 'Merged the fix (from the transcript).', at: 1_796_183_060, final: true };
+    const { s, c } = sourceWith({ since: 1_796_183_070, reply: ended });
+    const old = reply({ turn: 3, text: 'Fixed **it**.' });
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: old }));
+    expect(d.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', '50', '60']);
+    expect(d.messages[2]).toMatchObject({ id: '30', at: 1_796_183_030, roost: { turn: 3 } });
+    expect(d.messages[5]!.roost).toBeUndefined();
+    expect(d.other).toBeNull();
+  });
+
+  it("roost's reply from before the last prompt, with words not on the page, is shown apart as an earlier turn's (#84)", async () => {
+    // The badge last changed before turn 4's prompt (at ..040).
+    const { s, c } = sourceWith({ since: 1_796_183_035 });
+    const old = reply({ turn: 3, text: 'Words from a page before this one.' });
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: old }));
+    expect(d.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', '50', '60']);
+    expect(d.messages.every((m) => !m.roost)).toBe(true);
+    expect(d.other).toEqual({ kind: 'stale', text: 'Words from a page before this one.', turn: 3, state: 'done' });
+  });
+
+  it("a prompt with no reply yet: roost's reply goes after it only when it is not older than the prompt (#84)", async () => {
+    const toPrompt = TWO_TURNS.slice(0, 4);
+    const newer = reply({ turn: 4, text: 'Deployed it.' });
+    // Recorded after the prompt: the transcript is behind.
+    const after = sourceWith({ since: 1_796_183_045 });
+    const d1 = await readCardDetail(after.s, after.c.key, 'm-1', deps(page(toPrompt), { ok: true, reply: newer }));
+    expect(d1.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', 'r4']);
+    // Recorded before it: turn 3's reply, in its place.
+    const before = sourceWith({ since: 1_796_183_035 });
+    const d2 = await readCardDetail(before.s, before.c.key, 'm-1', deps(page(toPrompt), { ok: true, reply: reply({ turn: 3, text: 'Fixed **it**.' }) }));
+    expect(d2.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40']);
+    expect(d2.messages[2]!.roost).toEqual({ turn: 3, final: true, background: null });
+  });
+
+  it("with no time to go by, roost's reply goes at the end only when the transcript has no reply after its last prompt", async () => {
+    const { s, c } = sourceWith({ since: null });
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: reply({ turn: 5, text: 'Deployed it.' }) }));
+    expect(d.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', '50', '60']);
+    expect(d.other).toMatchObject({ kind: 'stale', turn: 5 });
   });
 
   it("a transcript copy that was cut is the same reply when roost's whole copy starts with it", async () => {
@@ -163,7 +210,7 @@ describe('reading a card', () => {
   });
 
   it("a closed pane's kept reply (source record) is a reply too", async () => {
-    const { s, c } = sourceWith({}, { open: false, replyPane: '%3' });
+    const { s, c } = sourceWith({ since: 1_796_183_070 }, { open: false, replyPane: '%3' });
     const calls: Calls = { conversation: [], replies: [] };
     const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: reply({ source: 'record', state: null }) }, calls));
     expect(calls.replies).toEqual(['%3']);
@@ -311,13 +358,69 @@ describe('a new transcript under the same card (/clear)', () => {
 });
 
 describe('withRoostReply', () => {
-  it('appends to an empty conversation', () => {
-    expect(withRoostReply([], reply({ turn: null }), renderMarkdown).map((m) => m.id)).toEqual(['r']);
+  it('appends to an empty conversation, whatever the time', () => {
+    for (const since of [null, 0]) {
+      const { messages, other } = withRoostReply([], reply({ turn: null }), renderMarkdown, since);
+      expect(messages.map((m) => m.id)).toEqual(['r']);
+      expect(other).toBeNull();
+    }
   });
 
   it('marks a main reply whose background work still runs', () => {
-    const [m] = withRoostReply([], reply({ final: false, background: 2 }), renderMarkdown);
+    const [m] = withRoostReply([], reply({ final: false, background: 2 }), renderMarkdown, null).messages;
     expect(m!.roost).toEqual({ turn: 4, final: false, background: 2 });
+  });
+
+  const DONE_TWICE = [
+    chat(10, 'user', 'a'),
+    chat(20, 'assistant', 'Done.'),
+    chat(30, 'user', 'b'),
+    chat(40, 'assistant', 'Done.'),
+    chat(50, 'user', 'c'),
+    chat(60, 'assistant', 'Other.'),
+  ];
+  const marked = (ms: DetailMessage[]) => ms.filter((m) => m.roost).map((m) => m.id);
+
+  it('a turn the page draws inside the one before it: an earlier message of the last turn, once that turn ended with other words', () => {
+    // A prompt the conversation does not draw as one (no `origin`, as in
+    // test/fixtures/transcripts/claude-turn-peck.jsonl): turn 1's reply and
+    // turn 2's are both after the one prompt. roost kept turn 1's.
+    const chats = [chat(10, 'user', 'a'), chat(20, 'assistant', 'Added the test.'), chat(30, 'assistant', 'A peck.')];
+    const ended = { text: 'A peck.', at: 1_796_183_030, final: true };
+    const { messages, other } = withRoostReply(chats, reply({ turn: 1, text: 'Added the test.' }), renderMarkdown, 1_796_183_035, ended);
+    expect(marked(messages)).toEqual(['20']);
+    expect(messages).toHaveLength(3);
+    expect(other).toBeNull();
+  });
+
+  it('takes the newest earlier turn with the same words, once the newest turn ended with other words', () => {
+    const ended = { text: 'Other.', at: 1_796_183_060, final: true };
+    const { messages } = withRoostReply(DONE_TWICE, reply({ text: 'Done.' }), renderMarkdown, 1_796_183_070, ended);
+    expect(marked(messages)).toEqual(['40']);
+  });
+
+  it('skips an earlier turn whose prompt came after roost recorded its reply', () => {
+    // The badge last changed at ..025: after turn 1's prompt (..010), before
+    // turn 2's (..030). So roost's "Done." is turn 1's, not turn 2's.
+    const { messages } = withRoostReply(DONE_TWICE, reply({ text: 'Done.' }), renderMarkdown, 1_796_183_025);
+    expect(marked(messages)).toEqual(['20']);
+  });
+
+  it('a new "Done." while the transcript has only this turn\'s earlier words goes on top, not on an old "Done." (review of #96)', () => {
+    const chats = [chat(10, 'user', 'a'), chat(20, 'assistant', 'Done.'), chat(30, 'user', 'b'), chat(40, 'assistant', 'Checking now.')];
+    const newer = reply({ turn: 2, text: 'Done.' });
+    // The transcript's turn is not over: its summary says so.
+    const running = { text: 'Checking now.', at: 1_796_183_040, final: false };
+    for (const ended of [running, null]) {
+      const { messages, other } = withRoostReply(chats, newer, renderMarkdown, 1_796_183_045, ended);
+      expect(messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', 'r2']);
+      expect(marked(messages)).toEqual(['r2']);
+      expect(other).toBeNull();
+    }
+    // A summary read after the page, which has the reply the page does not:
+    // it speaks for no message on the page, so it is no evidence.
+    const later = { text: 'Done.', at: 1_796_183_045, final: true };
+    expect(marked(withRoostReply(chats, newer, renderMarkdown, 1_796_183_045, later).messages)).toEqual(['r2']);
   });
 });
 
@@ -426,6 +529,28 @@ describe('the detail page, rendered on the server', () => {
   it('offers the earlier messages when there are some', async () => {
     expect(await renderDetailPage(detail({ before: 12 }))).toContain('Show earlier messages');
     expect(await renderDetailPage(detail({ before: null }))).not.toContain('Show earlier messages');
+  });
+
+  it('draws the newest message first: notes above the list; roost\'s other read, then the earlier messages, below it (#88)', async () => {
+    const out = await renderDetailPage(
+      detail({
+        messages: [
+          { id: '1', role: 'user', text: 'OLDEST prompt', html: null, at: null },
+          { id: '2', role: 'assistant', text: null, html: '<p>MIDDLE reply</p>', at: null },
+          { id: '3', role: 'user', text: 'NEWEST prompt', html: null, at: null },
+        ],
+        before: 1,
+        notes: ['A NOTE about the conversation.'],
+        other: { kind: 'screen', text: 'SCREEN now', turn: null, state: 'idle' },
+      }),
+    );
+    const at = (text: string) => {
+      const i = out.indexOf(text);
+      expect(i, text).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const order = ['A NOTE', 'NEWEST prompt', 'MIDDLE reply', 'OLDEST prompt', 'SCREEN now', 'Show earlier messages'].map(at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
   it('a loader that fails still gives a page that says why', async () => {

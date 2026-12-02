@@ -118,3 +118,13 @@ the conventions the code will follow.
   process under it, at two reads in a row, is died. The roost#315 note now
   shows only when Claude Code runs on the pane, not on every pane that
   `codex exec` started (#93).
+- The card detail now shows the conversation newest first, as the owner
+  asked: the latest message at the top, and "Show earlier messages" at the
+  bottom, adding the older ones below. A new message goes in at the top;
+  a reader who has scrolled down stays on what they were reading. Earlier
+  messages you loaded stay when a live update arrives while they load
+  (#88).
+- roost's recorded reply is no longer drawn as the newest message when it
+  is older than the transcript's last turn. It takes the place of the
+  transcript's copy of the same turn, or is shown apart as an earlier
+  turn's reply, below the conversation (#84).

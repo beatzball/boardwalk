@@ -135,10 +135,14 @@ export class CardPage extends LitroPage {
     }
     this.reading = true;
     try {
-      const was = this.detail();
       const next = await cardDetail({ key: this.followKey() });
       if (!this.isConnected) return;
-      const after = afterNewest(was, next, this.hasEarlier);
+      // Merged with the detail as it is now, not as it was when the read
+      // began: an earlier page can have joined it meanwhile, and the old
+      // copy would drop that page and put its cursor back (seen in CI on
+      // PR #96, a read of 93 ms that a click on "Show earlier messages" fell
+      // inside).
+      const after = afterNewest(this.detail(), next, this.hasEarlier);
       this.current = after.detail;
       this.hasEarlier = after.hasEarlier;
     } catch (err) {
