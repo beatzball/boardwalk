@@ -199,8 +199,8 @@ describe('row 2 against real process trees (#93, #109)', () => {
     const agent = await server.spawnAgent({ name: 'left-agent', processName: 'claude' });
     await agent.working();
     expect((await agent.die()).agent_alive).toBe(false);
-    expect(await cardAfterReads(agent, 1, false)).toMatchObject({ column: 'working', chip: 'working' });
-    expect(await cardAfterReads(agent, 2, false)).toMatchObject({ column: 'attention', chip: 'failed', reason: DIED });
+    expect(await cardAfterReads(agent, 1)).toMatchObject({ column: 'working', chip: 'working' });
+    expect(await cardAfterReads(agent, 2)).toMatchObject({ column: 'attention', chip: 'failed', reason: DIED });
   });
 });
 

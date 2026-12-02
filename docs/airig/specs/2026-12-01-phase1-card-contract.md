@@ -139,7 +139,7 @@ machine.
 | `"$ROOST_HOME/bin/roost" status --json` | every pane: `roost_id`, `%N`, tmux session, window and pane numbers, `name`, `command`, `state`, `since`, the four identity fields, `subagents`, `background`, `worktree`, `branch`, `dialog`, `was`, `agent_alive` (roost 0.20.0). No boot key | 0.7 to 1.2 s a call |
 | `roost events` | one line per change: `event` (`state`, `blocked_on` for a new dialog on a pane that is already blocked, `closed`), `%N`, `server`, `session_id`, `from`, `to`, `turn`, `reason`, `cursor`. Closed lines may include `exit_status` and `exit_signal` (roost 0.20.0) | 0.1 to 0.2 s to read the whole log; `--follow` costs nothing between lines, and roost checks for new lines twice a second |
 | the pane options, one `tmux "$ROOST_SOCKET_FLAG" "$ROOST_SOCKET" list-panes -a -F …` call | `@roost-blocked-on` (what the open dialog asks, or `trust dialog: <folder>`), `@roost-error-reason` (why a pane is in error), `@roost-background` (`"<stamp> N"` or `"<stamp> ?"`: the pane is held, with or without a count), and `#{pane_pid}`, where row 2's process check starts | about 25 ms for all panes |
-| `ps -ww -A -o pid=,ppid=,comm=`, once after status and pane options when a pane needs the process tree | every process, its parent and its name: which harnesses are alive in each pane's process tree (row 2 when `agent_alive` is missing or null, and the roost#315 note for a pane with a Codex transcript) | about 0.1 s at 1,600 processes |
+| `ps -ww -A -o pid=,ppid=,comm=`, once after status and pane options when a pane needs the process tree | every process, its parent and its name: which harnesses are alive in each pane's process tree (row 2 when `agent_alive` is false, null or missing, and the roost#315 note for a pane with a Codex transcript) | about 0.1 s at 1,600 processes |
 | `roost read --json [--turn N]` | the harness's own last reply, whole, with `source`, `stale`, `final`, `background`, `error_reason`, `sent_by` | about 0.4 s a call |
 | the transcript (#5) | name, directory, branch, last prompt, last reply, context use, the pending tool call, interrupts, API errors, subagents. Claude Code and Codex only | 0.7 s for all 44 cold, read at once; nothing when the file has not changed |
 | `claude agents --json` | Claude Code sessions, including those outside roost | about 0.6 s |
@@ -430,7 +430,7 @@ the age of `since`; unread.
 | # | when | column | chip | reason shown |
 |---|---|---|---|---|
 | 1 | a `closed` event from `working`, `blocked` or `error` with reason `server-gone`, `unknown`, empty or unrecognized; an `exited` event from those states with a nonzero status or a signal; or an `exited` event from `blocked` or `error` with both exit fields null | DONE, group "Ended unexpectedly" (D6) | failed | "died: the pane closed while it was <from> (<close reason in words>)" |
-| 2 | `state` is `working` or `blocked`, the pane's `command` is a shell, and `agent_alive` is `false` (or the fallback finds the agent is gone), at two `status` reads in a row | ATTENTION | failed | "died: the agent left and a shell has the pane" |
+| 2 | `state` is `working` or `blocked`, the pane's `command` is a shell, roost does not confirm the agent is alive, and the process tree shows no live harness or is unavailable, at two `status` reads in a row | ATTENTION | failed | "died: the agent left and a shell has the pane" |
 | 3 | `state` is `error` | ATTENTION | failed | the error reason (section 5) |
 | 4 | `state` is `working` or `blocked`, the harness is Claude Code, and the transcript's newest records are Claude Code's own interrupt records, written after `since` | IDLE | interrupted | "stopped by you" |
 | 5 | `state` is `done`, `idle` or `null`, and the transcript's last turn ended on an API error | ATTENTION | failed | "API error (<kind>)" |
@@ -474,17 +474,16 @@ Notes on the rows:
   not prove the agent left. tmux names a pane after the leader of its terminal's
   foreground process group, so a harness that runs a shell command in the
   foreground (Codex runs each tool call as `/bin/zsh -lc …`), or a script
-  that runs a harness, shows a shell while the agent works. So row 2 also
-  uses roost's `agent_alive` when it is `true` or `false`. With `null` or
-  an older roost, it checks the process tree for a process named `claude`,
-  `codex`, `opencode`, `copilot`, `pi`, or Claude Code's version. When the
-  fallback has no process evidence, the shell alone decides. A failed
-  `ps` is a warning. Row 2 waits for two reads in a row with the agent gone
-  because the pane's command can change during startup and roost can
-  occasionally report a false result (roost#371). `status --json` shows the
-  stored badge; roost clears a dead agent's badge only when `send`, `read` or
-  `wait-done` runs. `docs/findings.md`, "Row 2 on the live fleet", has the
-  measurement.
+  that runs a harness, shows a shell while the agent works. An `agent_alive`
+  of `true` confirms the agent is alive. With `false`, `null` or a missing
+  field, the board checks the process tree for a live harness because a
+  clock correction can make roost report `false` for a live agent
+  (roost#371). If the check has no process evidence, the shell alone decides.
+  A failed `ps` is a warning. Row 2 waits for two reads in a row with the
+  agent gone because the pane's command can change during startup.
+  `status --json` shows the stored badge, and roost clears a dead agent's
+  badge only when `send`, `read` or `wait-done` runs. `docs/findings.md`,
+  "Row 2 on the live fleet", has the measurement.
 - **Row 4.** After Esc, or No at a Claude Code dialog, Claude Code fires no
   hook. roost clears the badge only when `send`, `read` or `wait-done` reads
   the transcript and finds Claude's own interrupt records written after the
@@ -762,8 +761,8 @@ None blocks Phase 1. Each would let the board drop a fallback or a gap.
   `wait-done` apply, so row 4 can use roost's answer.
 - roost 0.20.0 adds `agent_alive` to `status --json` (roost#361). It
   reports `true` or `false` for the recorded process and `null` without
-  evidence. The board uses the boolean in row 2 and only reads `ps` when
-  the process tree is needed (section 3, #109).
+  evidence. The board trusts `true` in row 2 and checks the process tree
+  otherwise (section 3, #109).
 - roost 0.20.0 adds `exit_status` and `exit_signal` to `closed` lines
   (roost#360), for commands started by roost on tmux 3.6 or later with
   the current roost config loaded. When roost has no exit evidence,

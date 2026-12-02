@@ -41,8 +41,9 @@ the conventions the code will follow.
   waiting. The board also checks `done` panes for questions, including
   turns that finished before a roost upgrade (#80).
 - With roost 0.20.0, crashed panes can show their exit code or signal on
-  the board and card detail. A successful exit removes the card, and
-  roost's process check helps detect an agent that left a shell behind (#109).
+  the board and card detail. A successful exit removes the card. The board
+  checks for a live harness before marking a shell-backed pane as failed
+  when roost cannot confirm the agent is alive (#109).
 - **The extension now asks for access to your agents.** Its manifest declares
   `"needs": ["fleet"]`, because the board reads every pane. That is more
   authority than before, when it asked for none: `roost ext update` shows the

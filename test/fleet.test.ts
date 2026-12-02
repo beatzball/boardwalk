@@ -599,21 +599,22 @@ describe('the reader', () => {
     expect(isKnownState('asking')).toBe(true);
   });
 
-  it('skips ps with known liveness and reads it once when a shell needs the fallback', async () => {
+  it('skips ps for a confirmed live agent and checks the process tree when a shell has no confirmation', async () => {
     const s = standIns();
     const status = JSON.parse(fixture('status-agent-alive.json'));
     const [alive, gone, unknown] = status.panes;
     const reader = createFleetReader({ env: s.env() });
 
-    s.roost('status.out', JSON.stringify({ ...status, panes: [alive, gone] }));
+    s.roost('status.out', JSON.stringify({ ...status, panes: [alive] }));
     const known = await reader.read();
-    expect(known.panes.map((p) => [p.agentAlive, p.agentsAlive])).toEqual([[true, null], [false, null]]);
+    expect(known.panes).toMatchObject([{ agentAlive: true, agentsAlive: null }]);
     expect(s.psCalls()).toEqual([]);
 
-    s.roost('status.out', fixture('status-agent-alive.json'));
-    const fallback = await reader.read();
-    expect(fallback.panes.find((p) => p.id === unknown.id)).toMatchObject({ agentAlive: null, agentsAlive: ['claude'] });
-    expect(s.psCalls()).toEqual(['-ww -A -o pid=,ppid=,comm=']);
+    for (const pane of [gone, unknown]) {
+      s.roost('status.out', JSON.stringify({ ...status, panes: [pane] }));
+      expect((await reader.read()).panes).toMatchObject([{ agentAlive: pane.agent_alive, agentsAlive: ['claude'] }]);
+    }
+    expect(s.psCalls()).toEqual(['-ww -A -o pid=,ppid=,comm=', '-ww -A -o pid=,ppid=,comm=']);
   });
 
   it('joins status, pane options and outside sessions into one snapshot', async () => {

@@ -83,19 +83,19 @@ describe('a status read', () => {
     expect(only(model)).toMatchObject({ chip: 'failed', reason: 'died: the agent left and a shell has the pane' });
   });
 
-  it('prefers roost liveness over the process tree and still needs two consecutive reads (#109)', () => {
-    const panes = recordedPanes('status-agent-alive.json');
-    const live = panes.find((p) => p.windowName === 'agent-alive')!;
-    const dead = panes.find((p) => p.windowName === 'agent-gone')!;
-    expect(live).toMatchObject({ shell: true, agentAlive: true });
-    expect(dead).toMatchObject({ shell: true, agentAlive: false });
-    const gone = { ...live, agentAlive: dead.agentAlive, agentsAlive: ['claude'] };
-    const alive = { ...live, agentsAlive: [] };
+  it.each([
+    { evidence: 'a live harness', agentsAlive: ['claude'], expected: { column: 'working', chip: 'working' } },
+    { evidence: 'no live harness', agentsAlive: [], expected: { column: 'attention', chip: 'failed' } },
+    { evidence: 'an unavailable process tree', agentsAlive: null, expected: { column: 'attention', chip: 'failed' } },
+  ])('handles agent_alive false with $evidence over two reads', ({ agentsAlive, expected }) => {
+    const gone = recordedPanes('status-agent-alive.json').find((p) => p.windowName === 'agent-gone')!;
+    expect(gone).toMatchObject({ shell: true, agentAlive: false });
+    const pane = { ...gone, agentsAlive };
     const model = new FleetModel(HOME);
-    for (const [pane, chip] of [[gone, 'working'], [alive, 'working'], [gone, 'working'], [gone, 'failed']] as const) {
-      model.applySnapshot(snapshot([pane]));
-      expect(only(model).chip).toBe(chip);
-    }
+    model.applySnapshot(snapshot([pane]));
+    expect(only(model)).toMatchObject({ column: 'working', chip: 'working' });
+    model.applySnapshot(snapshot([pane]));
+    expect(only(model)).toMatchObject(expected);
   });
 });
 

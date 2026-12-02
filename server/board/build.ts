@@ -101,14 +101,13 @@ export function paneKey(pane: Pick<FleetPane, 'roostId' | 'id'>): string {
 }
 
 /**
- * What one status read says for row 2: a shell has the pane, and roost's
- * agent is gone. Without roost's answer, check the process tree. A harness
- * that runs a shell in the foreground also shows a shell (issue #93).
- * When the fallback has no process evidence, the shell alone decides.
+ * A harness can leave a shell in the foreground while it works (issue #93).
+ * A clock step can make roost report a live agent as gone (roost#371), so
+ * check the process tree unless roost confirms the agent is alive. When the
+ * check has no process evidence, the shell alone decides.
  */
 export function agentLeft(pane: Pick<FleetPane, 'shell' | 'agentAlive' | 'agentsAlive'>): boolean {
-  if (!pane.shell) return false;
-  if (pane.agentAlive !== null) return !pane.agentAlive;
+  if (!pane.shell || pane.agentAlive === true) return false;
   return pane.agentsAlive === null || pane.agentsAlive.length === 0;
 }
 

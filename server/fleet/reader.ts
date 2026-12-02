@@ -41,8 +41,8 @@ export interface FleetReaderOptions {
   timeouts?: Partial<Timeouts>;
   /**
    * Whether to read the process table when a pane needs it. Default true.
-   * Off, `ps` never runs, so row 2 falls back to the shell alone when roost
-   * gives no liveness evidence: the planted control for issue #93.
+   * Off, `ps` never runs, so row 2 falls back to the shell alone unless
+   * roost reports a live agent: the planted control for issue #93.
    */
   processCheck?: boolean;
 }
@@ -269,7 +269,7 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
 }
 
 function needsProcessTree(p: StatusPane): boolean {
-  if (p.shell && p.agentAlive === null && (p.state === 'working' || p.state === 'blocked')) return true;
+  if (p.shell && p.agentAlive !== true && (p.state === 'working' || p.state === 'blocked')) return true;
   // Liveness alone cannot say which harness is behind a Codex transcript (roost#315).
   return p.transcript !== null && (p.harness || p.command) === 'codex';
 }
