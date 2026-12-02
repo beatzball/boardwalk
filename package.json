@@ -15,7 +15,9 @@
     "preview": "NITRO_HOST=127.0.0.1 node dist/server/server/index.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && npm run typecheck && vitest run",
-    "test:gate": "npm run build && scripts/gate-matrix-test"
+    "test:gate": "npm run build && scripts/gate-matrix-test",
+    "test:integration": "scripts/with-canary vitest run --config vitest.integration.config.ts",
+    "test:browser": "npm run build && scripts/with-canary playwright test"
   },
   "dependencies": {
     "@beatzball/litro": "^0.18.0",
@@ -25,6 +27,7 @@
     "lit": "^3.2.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^24.0.0",
     "nitropack": "^2.14.0",
     "typescript": "^5.7.3",

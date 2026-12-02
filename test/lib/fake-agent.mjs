@@ -1,0 +1,165 @@
+// fake-agent.mjs AGENT_DIR: a stand-in agent that runs in a pane of a
+// throwaway roost server and does what its command file says.
+//
+// test/lib/roost-server.ts starts it (spawnAgent) and drives it (FakeAgent).
+// It reads AGENT_DIR/config.json once, writes its pid to AGENT_DIR/pid, then
+// runs each new line of AGENT_DIR/commands in order and appends one JSON line
+// per command to AGENT_DIR/done: {"n":1,"ok":true}, or "ok":false with
+// "error". A test waits for that line, so no step waits on a pause.
+//
+// It reports to roost the way an agent does: through the public verbs
+// (`roost state`, `roost identify`, `roost reply`), and, for what only a
+// harness hook can say (a dialog, background work, an API error), through
+// roost's own hook script with a Claude Code shaped payload from
+// test/fixtures/hooks. It runs inside the pane, so roost's check that a
+// report comes from the pane's own processes passes for real.
+//
+// Commands, one per line:
+//
+//   identify                     roost identify with the config's session id,
+//                                directory, harness and transcript
+//   working|idle|blocked|done|error
+//                                roost state STATE; fails unless roost says the
+//                                badge landed (`recorded` in its --json answer)
+//   reply TEXT                   roost reply, TEXT on stdin. TEXT that starts
+//                                with `"` is a JSON string (for newlines)
+//   hook STATE FLAG FIXTURE [JSON]
+//                                roost's hook script, STATE FLAG, with the
+//                                payload test/fixtures/hooks/FIXTURE; JSON's
+//                                keys replace the payload's
+//   transcript FIXTURE           append test/fixtures/transcripts/FIXTURE to
+//                                the transcript
+//   die                          exit; the shell under the agent keeps the pane
+//   exit                         exit 99; the pane closes
+//
+// In FIXTURE files, {{session_id}}, {{cwd}}, {{transcript}} and {{now}} (an
+// ISO time) are filled in, JSON-escaped.
+//
+// It never outlives its run: it exits when its pane's shell goes (its parent
+// changes), when AGENT_DIR is removed, on SIGHUP or SIGTERM, and after an
+// hour in any case.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const dir = process.argv[2];
+if (!dir) {
+  process.stderr.write('usage: fake-agent.mjs AGENT_DIR\n');
+  process.exit(2);
+}
+const config = JSON.parse(readFileSync(path.join(dir, 'config.json'), 'utf8'));
+const commandsFile = path.join(dir, 'commands');
+const doneFile = path.join(dir, 'done');
+const parent = process.ppid;
+const started = Date.now();
+const LIFETIME_MS = 60 * 60 * 1000;
+
+for (const sig of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));
+const pidFile = path.join(dir, 'pid');
+writeFileSync(pidFile, String(process.pid));
+// Gone with the process, so nothing that cleans up later signals this pid
+// after the system has handed it to some other program.
+process.on('exit', () => rmSync(pidFile, { force: true }));
+process.stdout.write(`fake agent ${path.basename(dir)}: session ${config.sessionId}\n`);
+
+function fill(text) {
+  const values = {
+    session_id: config.sessionId,
+    cwd: config.cwd,
+    transcript: config.transcript,
+    now: new Date().toISOString(),
+  };
+  return text.replace(/\{\{(session_id|cwd|transcript|now)\}\}/g, (_, k) => JSON.stringify(values[k]).slice(1, -1));
+}
+
+function sh(file, args, input) {
+  return execFileSync(file, args, {
+    input: input ?? '',
+    encoding: 'utf8',
+    timeout: 30_000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+function setState(state) {
+  const out = sh(config.roost, ['state', state, '--json']);
+  const answer = JSON.parse(out);
+  if (!answer.recorded) throw new Error(`roost did not record ${state}: ${out.trim()}`);
+}
+
+function text(rest) {
+  return rest.startsWith('"') ? JSON.parse(rest) : rest;
+}
+
+const verbs = {
+  identify() {
+    sh(config.roost, [
+      'identify',
+      '--session', config.sessionId,
+      '--cwd', config.cwd,
+      '--harness', config.harness,
+      '--transcript', config.transcript,
+    ]);
+  },
+  working: () => setState('working'),
+  idle: () => setState('idle'),
+  blocked: () => setState('blocked'),
+  done: () => setState('done'),
+  error: () => setState('error'),
+  reply(rest) {
+    sh(config.roost, ['reply'], text(rest));
+  },
+  hook(rest) {
+    const m = /^(\S+) (\S+) (\S+)(?: (.*))?$/.exec(rest);
+    if (!m) throw new Error('usage: hook STATE FLAG FIXTURE [JSON]');
+    const [, state, flag, fixture, extra] = m;
+    const payload = JSON.parse(fill(readFileSync(path.join(config.fixtures, 'hooks', fixture), 'utf8')));
+    if (extra) Object.assign(payload, JSON.parse(extra));
+    sh(config.agentState, [state, flag], JSON.stringify(payload));
+  },
+  transcript(rest) {
+    const body = fill(readFileSync(path.join(config.fixtures, 'transcripts', rest), 'utf8'));
+    appendFileSync(config.transcript, body.endsWith('\n') ? body : `${body}\n`);
+  },
+};
+
+let ran = 0;
+let carry = '';
+let offset = 0;
+
+function ack(n, ok, error) {
+  appendFileSync(doneFile, `${JSON.stringify(ok ? { n, ok } : { n, ok, error: String(error).slice(0, 2000) })}\n`);
+}
+
+function step() {
+  if (process.ppid !== parent || !existsSync(dir) || Date.now() - started > LIFETIME_MS) process.exit(0);
+  const all = readFileSync(commandsFile);
+  if (all.length > offset) {
+    carry += all.subarray(offset).toString('utf8');
+    offset = all.length;
+  }
+  let nl;
+  while ((nl = carry.indexOf('\n')) >= 0) {
+    const line = carry.slice(0, nl);
+    carry = carry.slice(nl + 1);
+    if (!line.trim()) continue;
+    ran += 1;
+    const sp = line.indexOf(' ');
+    const verb = sp < 0 ? line : line.slice(0, sp);
+    const rest = sp < 0 ? '' : line.slice(sp + 1);
+    if (verb === 'die' || verb === 'exit') {
+      ack(ran, true);
+      process.exit(verb === 'exit' ? 99 : 0);
+    }
+    try {
+      if (!(verb in verbs)) throw new Error(`unknown command: ${verb}`);
+      verbs[verb](rest);
+      ack(ran, true);
+    } catch (err) {
+      const e = /** @type {{stderr?: string, message?: string}} */ (err);
+      ack(ran, false, `${e.message ?? err}${e.stderr ? `\n${e.stderr}` : ''}`);
+    }
+  }
+}
+
+setInterval(step, 25);

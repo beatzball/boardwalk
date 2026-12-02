@@ -121,6 +121,43 @@ Each was seen on the live server on 2026-12-01, on the versions above.
 - **A codex typed by hand is not identified.** One pane ran `codex` with
   `harness: null` and `state: null` (roost#297).
 
+## What the test harness relies on (issue #3)
+
+Measured 2026-12-01 while building `test/lib/`. macOS 26.3 with tmux 3.6,
+and Ubuntu 24.04 in a container with tmux 3.4 and dash as `/bin/sh`
+(`scripts/test-in-ubuntu`). Node 24.22.1 and 24.23.0, vitest 5.1.2,
+Playwright 1.65.2 (Chromium 159), litro 0.18.0, roost 0.15.0 and 0.15.1.
+Each fact is held in place by a test, named after it.
+
+- **tmux names a pane after the leader of the terminal's foreground process
+  group.** A fake agent started by `sh -c '...; node agent.mjs; ...'` shows
+  as `sh` (`bash` on macOS, whose `/bin/sh` is bash) for its whole life,
+  because a shell without job control keeps its children in its own group.
+  With `set -m` first, the pane reads `node` while the agent runs and the
+  shell's name once it exits: the died-agent shape the truth table's row 2
+  reads. Same on both systems. (`test/integration/fake-agent.test.ts`, "a
+  died agent".)
+- **`roost state STATE --json` answers `recorded: true` only once the badge
+  is on the pane.** The fake agent fails a step on `recorded: false`, so a
+  test never waits on a badge that went nowhere.
+- **vitest 5.1.2 writes an API token under the user's home on every run**
+  (`~/Library/Application Support/vitest/.vitest-secret-token` on macOS,
+  `$XDG_DATA_HOME/vitest/` elsewhere; `resolveApiToken`, with no option to
+  turn it off). `scripts/with-canary` lets that one file through.
+- **Chromium on Linux writes a font cache to `$XDG_CACHE_HOME/fontconfig`.**
+  The canary caught it on the first browser run in the container. The
+  browser now gets homes of its own in the run's scratch folder
+  (`playwright.config.ts`).
+- **On load, litro's router replaces the server-rendered page instead of
+  hydrating it.** For 1 to 6 ms (three loads) the outlet holds two
+  `page-home` elements: the router adds its own, then removes the server's.
+  A check that looks once can land in that gap and find the heading twice.
+  (`test/browser/visible.ts` asks again until it finds it exactly once.)
+  Filed as #27.
+- **The router repeats a page's heading in a screen-reader status line.**
+  `getByText` finds the home page's heading twice on a healthy page; find
+  headings by role.
+
 ## Transcripts (issue #5)
 
 Measured 2026-12-01 on an Apple M4 Max, macOS 26.3, Node 24.22.1. Claude
