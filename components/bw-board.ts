@@ -4,17 +4,26 @@
  *
  * Columns sit side by side on a screen 1024 px wide or more, sharing the
  * width, and stack on a narrower one, ATTENTION first either way. Below
- * 1024 px five columns are too narrow to read (PR #85 review). The board renders the same from the server's
- * snapshot and from the live feed; only the live line and the greying
- * differ.
+ * 1024 px five columns are too narrow to read (PR #85 review). The board
+ * renders the same from the server's snapshot and from the live feed; only
+ * the live line and the greying differ.
+ *
+ * With more than one tmux session on the board, a row of session chips
+ * under the name filters it (issue #81). The board only draws the filter it
+ * is given and says when it changes (`bw-filter`); the page keeps it, in
+ * the URL and the browser. Cards the filter hides are counted, never lost:
+ * the summary says how many that need you are hidden, each column says how
+ * many more it holds, and a session's chip is marked while one of its
+ * agents needs you.
  */
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { BoardView } from '../board/feed-client.js';
 import { arrange, drawnColumns } from '../board/columns.js';
-import { clockText } from '../board/display.js';
+import { clockText, showingText, summaryText } from '../board/display.js';
+import { NO_FILTER, needsYou, sessionShown, sessionsOf, shows, toggled, type SessionFilter } from '../board/sessions.js';
 import './bw-column.js';
-import { noticeStyles } from './tokens.js';
+import { noticeStyles, visuallyHidden } from './tokens.js';
 
 function liveText(view: BoardView): string {
   switch (view.state) {
@@ -34,6 +43,7 @@ function liveText(view: BoardView): string {
 @customElement('bw-board')
 export class BwBoard extends LitElement {
   static styles = [
+    visuallyHidden,
     noticeStyles,
     css`
       :host {
@@ -71,6 +81,83 @@ export class BwBoard extends LitElement {
         align-self: center;
       }
 
+      /* The session chips: a row of their own under the name. */
+      .sessions {
+        flex-basis: 100%;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--bw-space-2);
+        margin-top: var(--bw-space-3);
+      }
+      .sessions button {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex: none;
+        padding: 0.25rem 0.8rem;
+        border: var(--bw-edge) solid var(--bw-line);
+        border-radius: var(--bw-radius-pill);
+        background: var(--bw-surface);
+        color: var(--bw-ink);
+        font: inherit;
+        font-size: var(--bw-text-s);
+        font-weight: var(--bw-semibold);
+        line-height: var(--bw-leading);
+        cursor: pointer;
+        transition: border-color var(--bw-quick), background-color var(--bw-quick);
+      }
+      .sessions button:hover {
+        border-color: var(--bw-ink);
+      }
+      /* "All" and "Group by session" when on: solid, as Signal's pills are. */
+      .sessions button:not(.session)[aria-pressed='true'] {
+        border-color: var(--bw-ink);
+        background: var(--bw-ink);
+        color: var(--bw-surface);
+      }
+      /* A hidden session: dashed and struck through, the way the board
+         draws what it cannot reach. A shown one stays plain. */
+      .sessions .session[aria-pressed='false'] {
+        border-style: dashed;
+        background: transparent;
+        color: var(--bw-muted);
+      }
+      .sessions .session[aria-pressed='false'] .sensitive {
+        text-decoration: line-through;
+      }
+      .sessions .n {
+        color: var(--bw-muted);
+        font-weight: var(--bw-medium);
+        font-variant-numeric: tabular-nums;
+      }
+      .sessions button:not(.session)[aria-pressed='true'] .n {
+        color: var(--bw-line);
+      }
+      /* A session with an agent that needs you, shown or hidden. */
+      .sessions .need {
+        width: 0.6rem;
+        height: 0.6rem;
+        border-radius: 50%;
+        background: var(--bw-lit-needs-you);
+        box-shadow: 0 0 0 2px var(--bw-needs-you);
+      }
+      .sessions .grouping {
+        margin-left: auto;
+      }
+      /* Always there while the chips are, so a screen reader hears it
+         change; empty, and out of the way, while nothing is hidden. */
+      .showing:empty {
+        display: none;
+      }
+      .showing {
+        flex-basis: 100%;
+        margin: var(--bw-space-2) 0 0;
+        color: var(--bw-muted);
+        font-size: var(--bw-text-s);
+        font-weight: var(--bw-semibold);
+      }
+
       .columns {
         display: flex;
         gap: var(--bw-space-5);
@@ -105,6 +192,20 @@ export class BwBoard extends LitElement {
           gap: var(--bw-space-3);
         }
       }
+      @media (max-width: 47.99rem) {
+        /* On a phone the chips scroll sideways in one line. */
+        .sessions {
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          margin-left: calc(-1 * var(--bw-space-3));
+          margin-right: calc(-1 * var(--bw-space-3));
+          padding: 0.2rem var(--bw-space-3);
+          scrollbar-width: none;
+        }
+        .sessions .grouping {
+          margin-left: 0;
+        }
+      }
       @media (max-width: 63.99rem) {
         :host {
           padding: var(--bw-space-4) var(--bw-space-3) var(--bw-space-6);
@@ -118,21 +219,76 @@ export class BwBoard extends LitElement {
   ];
 
   @property({ attribute: false }) view: BoardView | null = null;
+  /** Which sessions to show, and whether to group by session (issue #81). */
+  @property({ attribute: false }) filter: SessionFilter = NO_FILTER;
+
+  /** Says the person changed the filter; the page keeps it and hands it back. */
+  private change(next: SessionFilter): void {
+    this.dispatchEvent(new CustomEvent<SessionFilter>('bw-filter', { detail: next }));
+  }
+
+  private chips(view: BoardView, filter: SessionFilter) {
+    const filtered = filter.only.length > 0;
+    const sessions = sessionsOf(view.cards, filter.only);
+    if (sessions.length < 2 && !filtered && !filter.grouped) return nothing;
+    const onBoard = sessions.filter((s) => s.cards > 0);
+    const onBoardKeys = onBoard.map((s) => s.key);
+    const shownSessions = onBoard.filter((s) => sessionShown(filter, s.key)).length;
+    const shownAgents = view.cards.filter((c) => shows(filter, c)).length;
+    return html`<div class="sessions" role="group" aria-label="Sessions">
+        <button
+          type="button"
+          aria-pressed=${filtered ? 'false' : 'true'}
+          @click=${() => this.change({ ...filter, only: [] })}
+        >
+          All <span class="n">${view.cards.length}</span>
+        </button>
+        ${sessions.map(
+          (s) => html`<button
+            type="button"
+            class="session"
+            aria-pressed=${sessionShown(filter, s.key) ? 'true' : 'false'}
+            @click=${() => this.change(toggled(filter, s.key, onBoardKeys))}
+          >
+            <span class="sensitive">${s.label}</span> <span class="n">${s.cards}</span>${s.needYou
+              ? html`<span class="need" aria-hidden="true"></span
+                  ><span class="vh">, ${s.needYou} ${s.needYou === 1 ? 'needs' : 'need'} you</span>`
+              : nothing}
+          </button>`,
+        )}
+        <button
+          type="button"
+          class="grouping"
+          aria-pressed=${filter.grouped ? 'true' : 'false'}
+          @click=${() => this.change({ ...filter, grouped: !filter.grouped })}
+        >
+          Group by session
+        </button>
+      </div>
+      <p class="showing" role="status">${filtered
+        ? showingText(shownSessions, onBoard.length, shownAgents, view.cards.length)
+        : nothing}</p>`;
+  }
 
   render() {
     const view = this.view;
     if (!view) return nothing;
-    const columns = arrange(view.cards);
-    const needYou = (columns.get('attention')?.length ?? 0) + (columns.get('waiting')?.length ?? 0);
-    const total = view.cards.length;
+    const filter = this.filter;
+    const filtered = filter.only.length > 0;
+    const shown = filtered ? view.cards.filter((c) => shows(filter, c)) : view.cards;
+    const columns = arrange(shown);
+    const hidden = filtered ? arrange(view.cards.filter((c) => !shows(filter, c))) : null;
+    // Every agent counts in the summary, shown or not, so a filter never
+    // hides that one needs you; it only says how many of those are hidden.
+    const needYou = view.cards.filter(needsYou).length;
+    const hiddenNeedYou = filtered ? view.cards.filter((c) => needsYou(c) && !shows(filter, c)).length : 0;
     return html`
       <header class="top">
         <h1>boardwalk</h1>
-        <p class="summary">
-          ${total === 1 ? '1 agent' : `${total} agents`}${needYou ? `, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you` : ''}
-        </p>
+        <p class="summary">${summaryText(view.cards.length, needYou, hiddenNeedYou)}</p>
         <a class="graph-link" href="/graph">Fleet graph</a>
         <p class="live" data-state=${view.state}>${liveText(view)}</p>
+        ${this.chips(view, filter)}
       </header>
       ${view.state === 'dropped'
         ? html`<p class="dropped" role="alert">
@@ -146,8 +302,15 @@ export class BwBoard extends LitElement {
           </ul>`
         : nothing}
       <div class="columns" data-state=${view.state}>
-        ${drawnColumns(columns).map(
-          (c) => html`<bw-column .column=${c} .cards=${columns.get(c)!} .now=${view.now}></bw-column>`,
+        ${drawnColumns(arrange(view.cards)).map(
+          (c) =>
+            html`<bw-column
+              .column=${c}
+              .cards=${columns.get(c)!}
+              .now=${view.now}
+              .hiddenCount=${hidden?.get(c)?.length ?? 0}
+              .grouped=${filter.grouped}
+            ></bw-column>`,
         )}
       </div>
     `;

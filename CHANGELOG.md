@@ -100,3 +100,12 @@ the conventions the code will follow.
   column, where each card used to carry its own copy (#55).
 - A WAITING card's question no longer shows Markdown marks: a peck's
   `**Q1 · How many retries**` reads "Q1 · How many retries" (#77).
+- The board can show some tmux sessions and hide the rest (#81). A row of
+  chips under the board's name has one per session, with its card count,
+  plus "All" and "Outside roost"; a click shows or hides that session.
+  "Group by session" puts each column's cards under a heading per session.
+  The board says what is hidden ("Showing 3 of 9 sessions"), and an agent
+  that needs you is still counted in the summary, its column and the tab
+  title while its session is hidden. The filter is kept in the address
+  (`?session=web,api&group=session`) and in the browser, never on the
+  server; the live feed still carries every card.

@@ -14,8 +14,16 @@ import { OUTSIDE_LINE } from '../board/display.js';
 import '../pages/index.js';
 import { card, threeCards } from './lib/cards.js';
 
-async function renderPage(board: PageBoard): Promise<string> {
-  return collectResult(render(html`<page-home .serverData=${encodePageBoard(board)}></page-home>`));
+/** `search`: the page data's filter, as pages/index.ts writes it from the request's query. */
+async function renderPage(board: PageBoard, search = ''): Promise<string> {
+  const data = { ...encodePageBoard(board), search };
+  return collectResult(render(html`<page-home .serverData=${data}></page-home>`));
+}
+
+/** A roost card named `name` in tmux session `session`. */
+function inSession(session: string, name: string, fields: Parameters<typeof card>[0] = {}) {
+  const c = card({ name, ...fields });
+  return { ...c, pane: { ...c.pane!, session }, order: [session, 0, 0] as [string, number, number] };
 }
 
 const board = (fields: Partial<PageBoard> = {}): PageBoard => ({
@@ -194,6 +202,51 @@ describe('the home page, rendered on the server', () => {
     expect(out).toContain('directory unknown');
     expect(out).toContain('no prompt yet');
     expect(out).toContain('no reply recorded');
+  });
+});
+
+describe('the board by tmux session, rendered on the server (issue #81)', () => {
+  const twoSessions = () => [
+    inSession('web', 'web-agent'),
+    inSession('api', 'api-agent', { column: 'attention', chip: 'needs-you', reason: 'Bash: ls' }),
+  ];
+
+  it('has no session chips while the board has one session', async () => {
+    const out = await renderPage(board({ cards: [inSession('web', 'web-agent')] }));
+    expect(out).not.toContain('aria-label="Sessions"');
+  });
+
+  it('draws a chip per session, each shown, when nothing is filtered', async () => {
+    const out = await renderPage(board({ cards: twoSessions() }));
+    expect(out).toContain('aria-label="Sessions"');
+    expect(out.match(/class="session"\s+aria-pressed="true"/g)).toHaveLength(2);
+    expect(out).not.toContain('Showing');
+    expect(out).toContain('2 agents, 1 needs you<');
+  });
+
+  it("draws only the shown sessions' cards, and counts the hidden ones", async () => {
+    const out = await renderPage(board({ cards: twoSessions() }), '?session=web');
+    expect(out).toContain('>web-agent<');
+    expect(out).not.toContain('>api-agent<');
+    expect(out).toContain('Showing 1 of 2 sessions, 1 of 2 agents');
+    expect(out).toContain('2 agents, 1 needs you, in a hidden session<');
+    expect(columnOfEach(out, ['1 more in a hidden session'])).toEqual({ '1 more in a hidden session': 'Attention' });
+    // ATTENTION has a line about its hidden card, not "Nobody needs you."
+    expect(out).not.toContain('Nobody needs you.');
+  });
+
+  it('puts each card under its session heading when grouped', async () => {
+    const cards = [...twoSessions(), inSession('api', 'api-idle')];
+    // Without lit's markers, which sit round every value it renders.
+    const out = (await renderPage(board({ cards }), '?group=session')).replace(/<!--[^>]*-->/g, '');
+    const heads = [...out.matchAll(/<h3 class="session-head sensitive">([^<]+)<\/h3>/g)].map((m) => m[1]);
+    expect(heads).toEqual(['api', 'api', 'web']);
+    // In Idle: api's heading, api-idle, web's heading, web-agent.
+    const idle = out.slice(out.indexOf('<section aria-label="Idle"'), out.indexOf('<section aria-label="Waiting"'));
+    const at = (text: string) => idle.indexOf(text);
+    expect(at('>api</h3>')).toBeLessThan(at('>api-idle<'));
+    expect(at('>api-idle<')).toBeLessThan(at('>web</h3>'));
+    expect(at('>web</h3>')).toBeLessThan(at('>web-agent<'));
   });
 });
 
