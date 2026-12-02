@@ -205,7 +205,7 @@ describe('the home page, rendered on the server', () => {
   });
 });
 
-describe('the board by tmux session, rendered on the server (issue #81)', () => {
+describe('the board by tmux session, rendered on the server (issues #81, #102)', () => {
   const twoSessions = () => [
     inSession('web', 'web-agent'),
     inSession('api', 'api-agent', { column: 'attention', chip: 'needs-you', reason: 'Bash: ls' }),
@@ -216,16 +216,24 @@ describe('the board by tmux session, rendered on the server (issue #81)', () => 
     expect(out).not.toContain('aria-label="Sessions"');
   });
 
-  it('draws a chip per session, each shown, when nothing is filtered', async () => {
+  it('draws a chip per session, none selected and "All" on, when nothing is selected', async () => {
     const out = await renderPage(board({ cards: twoSessions() }));
     expect(out).toContain('aria-label="Sessions"');
-    expect(out.match(/class="session"\s+aria-pressed="true"/g)).toHaveLength(2);
+    expect(out.match(/class="session"\s+aria-pressed="false"/g)).toHaveLength(2);
+    expect(out).not.toMatch(/class="session"\s+aria-pressed="true"/);
+    expect(out).toMatch(/aria-pressed="true"[^>]*>\s*(<!--[^>]*-->)?\s*All /);
+    expect(out).toContain('>web-agent<');
+    expect(out).toContain('>api-agent<');
     expect(out).not.toContain('Showing');
     expect(out).toContain('2 agents, 1 needs you<');
   });
 
-  it("draws only the shown sessions' cards, and counts the hidden ones", async () => {
+  it("draws only the selected sessions' cards, and counts the hidden ones", async () => {
     const out = await renderPage(board({ cards: twoSessions() }), '?session=web');
+    // Only web's chip is selected, and "All" is off.
+    expect(out.match(/class="session"\s+aria-pressed="true"/g)).toHaveLength(1);
+    expect(out.match(/class="session"\s+aria-pressed="false"/g)).toHaveLength(1);
+    expect(out).not.toMatch(/aria-pressed="true"[^>]*>\s*(<!--[^>]*-->)?\s*All /);
     expect(out).toContain('>web-agent<');
     expect(out).not.toContain('>api-agent<');
     expect(out).toContain('Showing 1 of 2 sessions, 1 of 2 agents');
@@ -235,15 +243,23 @@ describe('the board by tmux session, rendered on the server (issue #81)', () => 
     expect(out).not.toContain('Nobody needs you.');
   });
 
-  it('shows no session when every chip is off, and still counts who needs you (PR #90 review)', async () => {
+  it("reads PR #90's \"no session\" link, `?session=`, as every session (issue #102)", async () => {
     const out = await renderPage(board({ cards: twoSessions() }), '?session=');
+    expect(out).toContain('>web-agent<');
+    expect(out).toContain('>api-agent<');
+    expect(out).not.toContain('Showing');
+    expect(out).toContain('2 agents, 1 needs you<');
+    expect(out).not.toMatch(/class="session"\s+aria-pressed="true"/);
+  });
+
+  it('says so when the sessions selected have no agent now, and still counts who needs you', async () => {
+    // A bookmark's session that is gone: its chip stays, selected, so it can be cleared.
+    const out = await renderPage(board({ cards: twoSessions() }), '?session=gone');
     expect(out).not.toContain('>web-agent<');
     expect(out).not.toContain('>api-agent<');
     expect(out).toContain('Showing no sessions. All 2 agents are hidden.');
     expect(out).toContain('2 agents, 1 needs you, in a hidden session<');
-    expect(out).toContain('1 more in a hidden session');
-    // Every session's chip is off, and so is "All".
-    expect(out).not.toMatch(/aria-pressed="true"/);
+    expect(out).toMatch(/class="session"\s+aria-pressed="true"[^>]*>\s*(<!--[^>]*-->)?\s*<span class="sensitive">(<!--[^>]*-->)?gone/);
   });
 
   it("carries the filter in each card's link, for the card's way back (PR #90 review)", async () => {

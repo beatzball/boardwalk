@@ -9,12 +9,13 @@
  * the live line and the greying differ.
  *
  * With more than one tmux session on the board, a row of session chips
- * under the name filters it (issue #81). The board only draws the filter it
- * is given and says when it changes (`bw-filter`); the page keeps it, in
- * the URL and the browser. Cards the filter hides are counted, never lost:
- * the summary says how many that need you are hidden, each column says how
- * many more it holds, and a session's chip is marked while one of its
- * agents needs you.
+ * under the name filters it (issue #81): the board shows only the sessions
+ * whose chips are selected, or every session while none is (issue #102).
+ * The board only draws the filter it is given and says when it changes
+ * (`bw-filter`); the page keeps it, in the URL and the browser. Cards the
+ * filter hides are counted, never lost: the summary says how many that need
+ * you are hidden, each column says how many more it holds, and a session's
+ * chip is marked while one of its agents needs you.
  */
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
@@ -25,6 +26,8 @@ import {
   NO_FILTER,
   needsYou,
   searchWithFilter,
+  selecting,
+  sessionSelected,
   sessionShown,
   sessionsOf,
   shows,
@@ -119,31 +122,24 @@ export class BwBoard extends LitElement {
       .sessions button:hover {
         border-color: var(--bw-ink);
       }
-      /* "All" and "Group by session" when on: solid, as Signal's pills are. */
-      .sessions button:not(.session)[aria-pressed='true'] {
+      /* A chip that is on, filled as Signal's pills are: a selected
+         session, "All" while no session is selected, and "Group by
+         session" while it groups. A chip that is off stays plain, never
+         struck through: off means "not selected", not "hidden" (#102). */
+      .sessions button[aria-pressed='true'] {
         border-color: var(--bw-ink);
         background: var(--bw-ink);
         color: var(--bw-surface);
-      }
-      /* A hidden session: dashed and struck through, the way the board
-         draws what it cannot reach. A shown one stays plain. */
-      .sessions .session[aria-pressed='false'] {
-        border-style: dashed;
-        background: transparent;
-        color: var(--bw-muted);
-      }
-      .sessions .session[aria-pressed='false'] .sensitive {
-        text-decoration: line-through;
       }
       .sessions .n {
         color: var(--bw-muted);
         font-weight: var(--bw-medium);
         font-variant-numeric: tabular-nums;
       }
-      .sessions button:not(.session)[aria-pressed='true'] .n {
+      .sessions button[aria-pressed='true'] .n {
         color: var(--bw-line);
       }
-      /* A session with an agent that needs you, shown or hidden. */
+      /* A session with an agent that needs you, selected or not. */
       .sessions .need {
         width: 0.6rem;
         height: 0.6rem;
@@ -237,11 +233,10 @@ export class BwBoard extends LitElement {
   }
 
   private chips(view: BoardView, filter: SessionFilter) {
-    const filtered = filter.only !== null;
+    const filtered = selecting(filter);
     const sessions = sessionsOf(view.cards, filter.only ?? []);
     if (sessions.length < 2 && !filtered && !filter.grouped) return nothing;
     const onBoard = sessions.filter((s) => s.cards > 0);
-    const onBoardKeys = onBoard.map((s) => s.key);
     const shownSessions = onBoard.filter((s) => sessionShown(filter, s.key)).length;
     const shownAgents = view.cards.filter((c) => shows(filter, c)).length;
     return html`<div class="sessions" role="group" aria-label="Sessions">
@@ -256,8 +251,8 @@ export class BwBoard extends LitElement {
           (s) => html`<button
             type="button"
             class="session"
-            aria-pressed=${sessionShown(filter, s.key) ? 'true' : 'false'}
-            @click=${() => this.change(toggled(filter, s.key, onBoardKeys))}
+            aria-pressed=${sessionSelected(filter, s.key) ? 'true' : 'false'}
+            @click=${() => this.change(toggled(filter, s.key))}
           >
             <span class="sensitive">${s.label}</span> <span class="n">${s.cards}</span>${s.needYou
               ? html`<span class="need" aria-hidden="true"></span
@@ -283,7 +278,7 @@ export class BwBoard extends LitElement {
     const view = this.view;
     if (!view) return nothing;
     const filter = this.filter;
-    const filtered = filter.only !== null;
+    const filtered = selecting(filter);
     const shown = filtered ? view.cards.filter((c) => shows(filter, c)) : view.cards;
     const columns = arrange(shown);
     const hidden = filtered ? arrange(view.cards.filter((c) => !shows(filter, c))) : null;

@@ -1,17 +1,21 @@
 /**
- * The board by tmux session (issue #81, "Done when"), against a real
- * throwaway roost server with agents in two sessions, `alpha` and `beta`:
+ * The board by tmux session (issues #81 and #102, "Done when"), against a
+ * real throwaway roost server with agents in two sessions, `alpha` and
+ * `beta`. The chips select what to show (#102):
  *
- * - hiding a session hides its cards (asserted not visible), and showing it
- *   again brings them back without a reload;
- * - a planted control: a filter that hides nothing must fail that check;
- * - the URL and local storage each bring the filter back after a reload;
+ * - with nothing selected both sessions show; selecting `alpha` shows only
+ *   alpha's cards, and beta's are asserted not visible; adding `beta` shows
+ *   both; clearing both shows both again (All), all without a reload;
+ * - "All" clears a selection;
+ * - a planted control: a filter that shows everything, whatever is
+ *   selected, must fail the not-visible check;
+ * - the URL and local storage each bring a selection back after a reload;
  * - grouped by session, each card is under its own session's heading;
- * - an agent that needs you, in a hidden session, is still counted;
- * - hiding the last session shown hides it, and the board says no session
- *   is shown (PR #90 review);
- * - a bookmarked filter survives opening a card and coming back (PR #90
- *   review).
+ * - an agent that needs you, in a session not shown, is still counted;
+ * - a bookmarked selection survives opening a card and coming back (PR #90
+ *   review);
+ * - a session that starts while a selection is on is not shown, and its
+ *   chip still counts it and says that its agent needs you.
  *
  * This file starts its own roost server and board, so its sessions never
  * show on another file's board. The board gets a stand-in `claude` that
@@ -30,7 +34,11 @@ const column = (page: Page, name: string) => page.getByRole('region', { name, ex
 const cardIn = (page: Page, columnName: string, cardName: string) =>
   column(page, columnName).getByRole('article', { name: cardName, exact: true, includeHidden: true });
 
-/** A session's chip, by the session's name (its accessible name goes on with its count). */
+/**
+ * A session's chip, by the session's name (its accessible name goes on with
+ * its count). Each part of a chip is a flex item, so Chromium puts a space
+ * between the count and ", 1 needs you".
+ */
 const chip = (page: Page, session: string) =>
   page
     .getByRole('group', { name: 'Sessions', exact: true })
@@ -49,6 +57,20 @@ async function expectNotShown(el: Locator, opts: { timeout?: number } = {}): Pro
   await expect(el).toBeHidden({ timeout: opts.timeout ?? 5_000 });
   await new Promise((r) => setTimeout(r, 300));
   await expect(el).toBeHidden({ timeout: 250 });
+}
+
+/** Every card of both sessions is on screen. */
+async function expectBothShown(page: Page): Promise<void> {
+  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
+  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
+  await expectShown(cardIn(page, 'Done', 'beta-done'));
+}
+
+/** Which chips are on: "All", then each session's. */
+async function expectPressed(page: Page, pressed: { all: boolean; alpha: boolean; beta: boolean }): Promise<void> {
+  await expect(allChip(page)).toHaveAttribute('aria-pressed', String(pressed.all));
+  await expect(chip(page, 'alpha')).toHaveAttribute('aria-pressed', String(pressed.alpha));
+  await expect(chip(page, 'beta')).toHaveAttribute('aria-pressed', String(pressed.beta));
 }
 
 let server: RoostServer;
@@ -88,55 +110,109 @@ async function openOn(browser: Browser, b: StartedBoard): Promise<Page> {
   return context.newPage();
 }
 
-/** Opens the board and waits until all three agents are drawn. */
+/**
+ * Opens the board and waits until its chips are drawn and the feed is live.
+ * Live means the browser's own page has replaced the server-rendered one
+ * (#27), so a click lands on a chip that answers it.
+ */
 async function openBoard(page: Page, search = ''): Promise<void> {
   const res = await page.goto(`${board.url}/${search}`);
   expect(res?.status()).toBe(200);
   await expectShown(chip(page, 'alpha'));
+  await expectShown(page.locator('bw-board p.live[data-state="live"]'));
 }
 
-test('hiding a session hides its cards, and showing it again brings them back without a reload', async ({
+test('selected chips show only their sessions; clearing the last one shows every session, without a reload', async ({
   browser,
 }) => {
   const page = await openOn(browser, board);
   await openBoard(page);
-  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
-  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
-  await expectShown(cardIn(page, 'Done', 'beta-done'));
-  await expect(chip(page, 'beta')).toHaveAttribute('aria-pressed', 'true');
+  // Nothing selected: both sessions show, and "All" is the chip that is on.
+  await expectBothShown(page);
+  await expectPressed(page, { all: true, alpha: false, beta: false });
+  await expect(page.locator('bw-board p.showing')).toHaveText('');
 
   // A mark only this page load has: a reload would lose it.
   await page.evaluate(() => ((window as unknown as Record<string, unknown>).__sameLoad = true));
 
-  await chip(page, 'beta').click();
-  await expect(chip(page, 'beta')).toHaveAttribute('aria-pressed', 'false');
+  // Select alpha: only alpha's cards.
+  await chip(page, 'alpha').click();
+  await expectPressed(page, { all: false, alpha: true, beta: false });
+  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
   await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
   await expectNotShown(cardIn(page, 'Done', 'beta-done'));
-  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
-
-  // It says what is hidden, in words, and the agent that needs you is
-  // still counted: in the summary, in ATTENTION, and in the tab's title.
+  // It says what is shown, in words, and the agent that needs you is still
+  // counted: in the summary, in ATTENTION, in the tab's title, and on its
+  // session's chip.
   await expect(page.locator('bw-board p.showing')).toHaveText('Showing 1 of 2 sessions, 1 of 3 agents');
   await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you, in a hidden session');
   await expectShown(column(page, 'Attention').getByText('1 more in a hidden session', { exact: true }));
   await expect(page).toHaveTitle('(1) boardwalk');
+  await expect(chip(page, 'beta')).toHaveAccessibleName(/^beta 2 ?, 1 needs you$/);
   await expect(page).toHaveURL(`${board.url}/?session=alpha`);
 
+  // Add beta: both sessions show.
   await chip(page, 'beta').click();
+  await expectPressed(page, { all: false, alpha: true, beta: true });
+  await expectBothShown(page);
+  await expect(page.locator('bw-board p.showing')).toHaveText('Showing 2 of 2 sessions, 3 of 3 agents');
+  await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you');
+  await expect(page).toHaveURL(`${board.url}/?session=alpha,beta`);
+
+  // Clear alpha: only beta's cards.
+  await chip(page, 'alpha').click();
+  await expectPressed(page, { all: false, alpha: false, beta: true });
+  await expectNotShown(cardIn(page, 'Working', 'alpha-agent'));
   await expectShown(cardIn(page, 'Attention', 'beta-agent'));
-  await expectShown(cardIn(page, 'Done', 'beta-done'));
-  await expectNotShown(page.locator('bw-board p.showing'));
+  await expect(page).toHaveURL(`${board.url}/?session=beta`);
+
+  // Clear beta, the last one: every session again, never none.
+  await chip(page, 'beta').click();
+  await expectPressed(page, { all: true, alpha: false, beta: false });
+  await expectBothShown(page);
+  await expect(page.locator('bw-board p.showing')).toHaveText('');
   await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you');
   await expect(page).toHaveURL(`${board.url}/`);
   expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__sameLoad)).toBe(true);
   await page.context().close();
 });
 
-test('planted control, must fail the check: a filter that hides nothing', async ({ browser }) => {
+test('"All" clears a selection', async ({ browser }) => {
   const page = await openOn(browser, board);
-  // Both sessions named: a filter, but one that hides nothing.
-  await openBoard(page, '?session=alpha,beta');
-  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
+  await openBoard(page);
+  await chip(page, 'alpha').click();
+  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
+  await chip(page, 'beta').click();
+  await expectPressed(page, { all: false, alpha: true, beta: true });
+
+  await allChip(page).click();
+  await expectPressed(page, { all: true, alpha: false, beta: false });
+  await expectBothShown(page);
+  await expect(page).toHaveURL(`${board.url}/`);
+  await page.context().close();
+});
+
+test('planted control, must fail the check: a filter that shows everything, whatever is selected', async ({
+  browser,
+}) => {
+  const page = await openOn(browser, board);
+  await openBoard(page);
+  // The plant: the board's filter always shows every session, so a click
+  // on a chip changes the address and nothing on screen.
+  await page.evaluate(() => {
+    const el = document.querySelector('page-home')?.shadowRoot?.querySelector('bw-board') as
+      | (HTMLElement & { requestUpdate(): void })
+      | null;
+    if (!el) throw new Error('no bw-board on the page');
+    Object.defineProperty(el, 'filter', {
+      configurable: true,
+      get: () => ({ only: null, grouped: false }),
+      set: () => {},
+    });
+    el.requestUpdate();
+  });
+  await chip(page, 'alpha').click();
+  await expect(page).toHaveURL(`${board.url}/?session=alpha`);
   const failure = await expectNotShown(cardIn(page, 'Attention', 'beta-agent'), { timeout: 1_500 }).then(
     () => null,
     (err: Error) => err,
@@ -145,36 +221,38 @@ test('planted control, must fail the check: a filter that hides nothing', async 
   await page.context().close();
 });
 
-test('the URL and local storage each bring the filter back after a reload', async ({ browser }) => {
+test('the URL and local storage each bring a selection back after a reload', async ({ browser }) => {
   // The URL alone: a fresh browser, nothing kept.
   const fromLink = await openOn(browser, board);
   await openBoard(fromLink, '?session=alpha');
   await expectShown(cardIn(fromLink, 'Working', 'alpha-agent'));
   await expectNotShown(cardIn(fromLink, 'Attention', 'beta-agent'));
+  await expectPressed(fromLink, { all: false, alpha: true, beta: false });
   await fromLink.context().close();
 
   const page = await openOn(browser, board);
   await openBoard(page);
-  await chip(page, 'beta').click();
+  await chip(page, 'alpha').click();
   await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
 
   await page.reload();
   await expectShown(cardIn(page, 'Working', 'alpha-agent'));
   await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
-  await expect(chip(page, 'beta')).toHaveAttribute('aria-pressed', 'false');
+  await expectPressed(page, { all: false, alpha: true, beta: false });
 
-  // The plain address: the filter comes from local storage, and the
+  // The plain address: the selection comes from local storage, and the
   // address is written to say so.
   await openBoard(page);
   await expectShown(cardIn(page, 'Working', 'alpha-agent'));
   await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
+  await expectPressed(page, { all: false, alpha: true, beta: false });
   await expect(page).toHaveURL(`${board.url}/?session=alpha`);
 
   // Control: with nothing kept, the plain address shows every session, so
   // the step above came from local storage.
   await page.evaluate(() => localStorage.clear());
   await openBoard(page);
-  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
+  await expectBothShown(page);
   await expect(page).toHaveURL(`${board.url}/`);
   await page.context().close();
 });
@@ -207,38 +285,11 @@ test('grouped by session, each card is under its own session heading', async ({ 
   await page.context().close();
 });
 
-test('hiding the last session shown hides it, and the board says so', async ({ browser }) => {
+test('a bookmarked selection survives opening a card and coming back', async ({ browser }) => {
   const page = await openOn(browser, board);
   await openBoard(page);
-  await chip(page, 'beta').click();
-  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
-  await chip(page, 'alpha').click();
-  await expect(chip(page, 'alpha')).toHaveAttribute('aria-pressed', 'false');
-  await expect(allChip(page)).toHaveAttribute('aria-pressed', 'false');
-  await expectNotShown(cardIn(page, 'Working', 'alpha-agent'));
-  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
-  await expectNotShown(cardIn(page, 'Done', 'beta-done'));
-  await expect(page.locator('bw-board p.showing')).toHaveText('Showing no sessions. All 3 agents are hidden.');
-  // Still counted: the agent that needs you.
-  await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you, in a hidden session');
-  await expectShown(column(page, 'Attention').getByText('1 more in a hidden session', { exact: true }));
-  await expect(page).toHaveURL(`${board.url}/?session=`);
-
-  await page.reload();
-  await expectNotShown(cardIn(page, 'Working', 'alpha-agent'));
-
-  await allChip(page).click();
-  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
-  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
-  await expect(page).toHaveURL(`${board.url}/`);
-  await page.context().close();
-});
-
-test('a bookmarked filter survives opening a card and coming back', async ({ browser }) => {
-  const page = await openOn(browser, board);
-  await openBoard(page);
-  // What this browser kept is another filter, beta only: a way back that
-  // dropped the bookmark's filter would land on it and hide alpha.
+  // What this browser kept is another selection, beta only: a way back
+  // that dropped the bookmark's selection would land on it and hide alpha.
   await page.evaluate(() => localStorage.setItem('boardwalk.sessionFilter', '{"only":["beta"],"grouped":false}'));
 
   await openBoard(page, '?session=alpha');
@@ -265,6 +316,37 @@ test('on a phone, every chip is in reach', async ({ browser }) => {
   await expectShown(chip(page, 'beta'));
   await expectShown(groupChip(page).first());
   await chip(page, 'beta').click();
+  await expect(chip(page, 'beta')).toHaveAttribute('aria-pressed', 'true');
+  await expectNotShown(cardIn(page, 'Working', 'alpha-agent'));
+  await page.context().close();
+});
+
+// Last, because it adds a session the tests above do not count.
+test('a session that starts while a selection is on is not shown, and its chip still counts it', async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  const page = await openOn(browser, board);
+  await openBoard(page, '?session=alpha');
   await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
+
+  const gamma = await server.spawnAgent({ name: 'gamma-agent', tmuxSession: 'gamma' });
+  await gamma.working();
+  await gamma.blocked('Bash', { command: 'make deploy' });
+
+  // Its chip arrives without a reload, not selected, with its count and the
+  // agent that needs you, so the card is on the board but not shown.
+  await expectShown(chip(page, 'gamma'), { timeout: 20_000 });
+  await expect(chip(page, 'gamma')).toHaveAccessibleName(/^gamma 1 ?, 1 needs you$/, { timeout: 20_000 });
+  await expect(chip(page, 'gamma')).toHaveAttribute('aria-pressed', 'false');
+  await expectNotShown(cardIn(page, 'Attention', 'gamma-agent'));
+  await expectShown(cardIn(page, 'Working', 'alpha-agent'));
+  await expect(page.locator('bw-board p.summary')).toHaveText('4 agents, 2 need you, all in hidden sessions');
+  await expect(page).toHaveTitle('(2) boardwalk');
+
+  // Selecting it shows it.
+  await chip(page, 'gamma').click();
+  await expectShown(cardIn(page, 'Attention', 'gamma-agent'));
+  await expect(page).toHaveURL(`${board.url}/?session=alpha,gamma`);
   await page.context().close();
 });

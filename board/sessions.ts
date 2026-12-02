@@ -1,8 +1,8 @@
 /**
  * The board by tmux session (issue #81): which session a card is in, the
  * sessions on the board with their counts, and the page's filter, which
- * shows some sessions and hides the rest, and can group each column's cards
- * by session.
+ * shows only the sessions the person selects (issue #102), and can group
+ * each column's cards by session.
  *
  * The filter is the page's alone. The feed keeps every card, and the store
  * keeps nothing (AGENTS.md section 8): the filter lives in the URL, so a
@@ -61,8 +61,8 @@ export function compareSessions(a: string, b: string): number {
 
 /**
  * Every session on the board, in roost's order, each with its counts. A
- * session the filter names but the board does not have is listed too, with
- * no cards, so it can still be turned off.
+ * session the filter selects but the board does not have is listed too,
+ * with no cards, so it can still be cleared.
  */
 export function sessionsOf(cards: Iterable<Card>, also: Iterable<string> = []): SessionCount[] {
   const by = new Map<string, SessionCount>();
@@ -82,9 +82,10 @@ export function sessionsOf(cards: Iterable<Card>, also: Iterable<string> = []): 
 
 export interface SessionFilter {
   /**
-   * The sessions shown, as keys; null shows every session. An empty list
-   * is not every session: it shows none (PR #90 review), and the board
-   * says so.
+   * The sessions selected, as keys: the board shows only these (issue
+   * #102). null selects none, and shows every session. A filter never
+   * holds an empty list: clearing the last selected session is null again,
+   * so no filter can hide every session.
    */
   only: string[] | null;
   /** Group each column's cards under a heading per session. */
@@ -99,23 +100,39 @@ export function shows(filter: SessionFilter, card: Card): boolean {
 }
 
 /**
- * The filter after a click on a session's chip, which shows or hides that
- * one session (issue #81). `onBoard` is every session the board has now.
- * When the sessions shown come to be all of them, the filter goes back to
- * showing every session, and the address is the plain board again. Hiding
- * the last one shown hides it: the board then shows no session, and says
- * so (PR #90 review).
+ * The filter after a click on a session's chip (issue #102): a session not
+ * selected is added to the selection, and a selected one is taken out.
+ * Taking out the last one clears the selection, so the board shows every
+ * session again and its address is the plain board.
+ *
+ * Selecting every session on the board is still a selection, not "All": a
+ * session that starts later is not in it, so it is not shown (its chip
+ * still counts it). Only "All", or clearing the last chip, shows every
+ * session, new ones included.
  */
-export function toggled(filter: SessionFilter, key: string, onBoard: string[]): SessionFilter {
-  const shown = filter.only ?? onBoard;
-  const only = shown.includes(key) ? shown.filter((k) => k !== key) : [...shown, key];
-  const all = onBoard.length > 0 && onBoard.every((k) => only.includes(k));
-  return { ...filter, only: all ? null : only };
+export function toggled(filter: SessionFilter, key: string): SessionFilter {
+  const selected = filter.only ?? [];
+  const only = selected.includes(key) ? selected.filter((k) => k !== key) : [...selected, key];
+  return { ...filter, only: only.length ? only : null };
 }
 
-/** Is this session shown under the filter? */
+/** Is this session's chip selected? None is while the filter selects nothing. */
+export function sessionSelected(filter: SessionFilter, key: string): boolean {
+  return !!filter.only?.includes(key);
+}
+
+/** Does the filter select any session, and so hide the rest? */
+export function selecting(filter: SessionFilter): boolean {
+  return !!filter.only?.length;
+}
+
+/**
+ * Is this session shown under the filter? Every one is while nothing is
+ * selected. An empty list, which no filter should hold, shows every session
+ * too, so nothing can make the board show none.
+ */
 export function sessionShown(filter: SessionFilter, key: string): boolean {
-  return filter.only === null || filter.only.includes(key);
+  return !filter.only?.length || filter.only.includes(key);
 }
 
 /** `:` stays as it is in the URL, so `?session=web,:outside` reads plainly. */
@@ -142,17 +159,18 @@ function decodeKey(raw: string): string | null {
 
 /**
  * The filter a URL's query names, or null when it names none. No `session`
- * shows every session, and `session=` with no name shows none. The names
- * are split on `,` before they are decoded, so a session whose name holds a
- * comma (written `%2C`) survives the trip.
+ * selects none, and so shows every session; so does `session=` with no
+ * name, which PR #90 wrote for "show no session" and which can still be in
+ * a bookmark. The names are split on `,` before they are decoded, so a
+ * session whose name holds a comma (written `%2C`) survives the trip.
  */
 export function filterFromSearch(search: string): SessionFilter | null {
   const session = rawParam(search, 'session');
   const group = rawParam(search, 'group');
   if (session === null && group === null) return null;
-  const only =
+  const names =
     session === null
-      ? null
+      ? []
       : [
           ...new Set(
             session
@@ -162,7 +180,7 @@ export function filterFromSearch(search: string): SessionFilter | null {
               .filter((key): key is string => key !== null && key !== ''),
           ),
         ];
-  return { only, grouped: group === 'session' };
+  return { only: names.length ? names : null, grouped: group === 'session' };
 }
 
 /**
@@ -174,7 +192,7 @@ export function searchWithFilter(search: string, filter: SessionFilter): string 
     .replace(/^\?/, '')
     .split('&')
     .filter((pair) => pair !== '' && !/^(session|group)(=|$)/.test(pair));
-  if (filter.only !== null) kept.push(`session=${filter.only.map(encodeKey).join(',')}`);
+  if (filter.only?.length) kept.push(`session=${filter.only.map(encodeKey).join(',')}`);
   if (filter.grouped) kept.push('group=session');
   return kept.length ? `?${kept.join('&')}` : '';
 }
@@ -192,7 +210,11 @@ export function filterQuery(search: string): string {
 /** Where the filter is kept in the browser. */
 export const FILTER_STORAGE_KEY = 'boardwalk.sessionFilter';
 
-/** The filter kept in local storage, or null when there is none or it does not read. */
+/**
+ * The filter kept in local storage, or null when there is none or it does
+ * not read. An empty list, which PR #90 kept for "show no session", selects
+ * none and so shows every session.
+ */
 export function filterFromStorage(text: string | null): SessionFilter | null {
   if (!text) return null;
   try {
@@ -200,7 +222,7 @@ export function filterFromStorage(text: string | null): SessionFilter | null {
     const grouped = value.grouped === true;
     if (value.only === null) return { only: null, grouped };
     if (!Array.isArray(value.only) || !value.only.every((k) => typeof k === 'string' && k !== '')) return null;
-    return { only: [...new Set(value.only)], grouped };
+    return { only: value.only.length ? [...new Set(value.only)] : null, grouped };
   } catch {
     return null;
   }
