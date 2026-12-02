@@ -6,7 +6,8 @@
  *
  * The fleet graph (#82) shows the same badges, on each node and in its
  * side panel; the last test checks them on the graph's sample fleet, where
- * a node shows its badge when it shows its name.
+ * a node shows its badge when it shows its name; and a graph badge takes
+ * the pointer, for its tooltip and to select its node.
  *
  * The cards come from a planted feed (planted-feed.ts), as in board.spec.ts.
  */
@@ -143,4 +144,45 @@ test('the fleet graph shows the badge on each node and in its side panel', async
   await expectShown(leadNode.locator('.badge-mark'));
   const panel = page.getByRole('region', { name: 'Survey lead', exact: true });
   await expectShown(panel.getByRole('img', { name: leadName, exact: true }));
+});
+
+/** Does the badge's own rectangle get the pointer at its centre, so its tooltip shows? */
+async function badgeTakesPointer(rect: ReturnType<Page['locator']>): Promise<boolean> {
+  return rect.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const root = el.getRootNode() as ShadowRoot | Document;
+    const hit = root.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit !== null && hit.closest('.badge-mark') === el.closest('.badge-mark');
+  });
+}
+
+test('a graph badge takes the pointer: its tooltip shows, and a click selects its node', async ({ page, board }) => {
+  const graph = sampleGraph(Date.now());
+  await page.route('**/api/graph', (route) =>
+    route.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify(graph)}\n\n` }),
+  );
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`${board.url}/graph`);
+  const map = page.getByRole('group', { name: 'Agents grouped by session' });
+  // A node that needs you: its badge sits outside the node's own target.
+  const gate = graph.nodes.find((n) => n.chip === 'needs-you')!;
+  const node = map.getByRole('button', { name: new RegExp(`^${gate.name}, Needs you,`) });
+  const rect = node.locator('.badge-mark rect');
+  await expectShown(rect);
+  // The graph opens on the node that needs you; choose another first.
+  const other = map.getByRole('button', { name: /^Survey lead,/ });
+  await other.press('Enter');
+  await expect(other).toHaveAttribute('aria-pressed', 'true');
+  await expect(node).toHaveAttribute('aria-pressed', 'false');
+
+  expect(await badgeTakesPointer(rect), 'the badge gets the pointer, for its tooltip').toBe(true);
+  await expect(node.locator('.badge-mark title')).toHaveText(harnessText(gate.harness ?? null));
+  await rect.click();
+  await expect(node).toHaveAttribute('aria-pressed', 'true');
+  await expectShown(page.getByRole('heading', { level: 2, name: gate.name, exact: true }));
+
+  // Planted control, must fail the check: the badge set back to take no
+  // pointer, as it was.
+  await rect.evaluate((el) => el.setAttribute('style', 'pointer-events: none'));
+  expect(await badgeTakesPointer(rect), 'the check passed with the badge taking no pointer').toBe(false);
 });

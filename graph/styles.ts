@@ -220,6 +220,10 @@ export const graphStyles = css`
   .node { cursor: pointer; outline: none; }
   .node * { pointer-events: none; }
   .node .target { fill: transparent; pointer-events: all; }
+  /* The harness badge takes the pointer too (#89, PR #100 review): its
+     tooltip shows on hover, and a click on it selects its node. On a node
+     that needs you, the badge sits outside the target circle. */
+  .node .badge-mark rect { pointer-events: all; }
   .dot { fill: var(--node-color); }
   .core { fill: var(--node-on); }
   :is(.working, .background) .dot { stroke: var(--node-on); stroke-width: 1.5; }
