@@ -20,8 +20,9 @@ reads it:
 | `claude-turn-interrupted.jsonl` | a reply cut off, then `[Request interrupted by user]` |
 | `claude-turn-api-error.jsonl` | an assistant record with `isApiErrorMessage` |
 
-The transcript summary (issue #5) checks these shapes against real
-transcripts and adds what it needs.
+The `claude/` and `codex/` folders beside them are the transcript summary's
+(issue #5), read by `test/transcript*.test.ts`; `docs/findings.md` says how
+their shapes were measured.
 
 ## `hooks/`
 

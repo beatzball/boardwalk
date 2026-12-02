@@ -157,3 +157,167 @@ Each fact is held in place by a test, named after it.
 - **The router repeats a page's heading in a screen-reader status line.**
   `getByText` finds the home page's heading twice on a healthy page; find
   headings by role.
+
+## Transcripts (issue #5)
+
+Measured 2026-12-01 on an Apple M4 Max, macOS 26.3, Node 24.22.1. Claude
+Code 2.1.332 to 2.1.334 (2.1.334 installed). Codex 0.171.0 (installed), and
+one Codex subagent rollout from 0.172.0. The rules are in
+`server/transcript/`; each has a test in `test/transcript*.test.ts` over a
+fixture written by hand.
+
+### Method
+
+1. **Transcripts, read-only.** `node scripts/measure/transcripts.mjs`. It
+   reads the last 16 MiB of the 250 newest Claude Code transcripts and the
+   250 newest Codex rollouts, and prints counts, record types, key names and
+   enum values only. It never prints text from a conversation. The counts
+   below are from one run.
+2. **The Claude Code 2.1.334 binary**, for records no transcript on this
+   machine holds: its strings name the record, the fields it writes, and how
+   a reader should merge repeats. Marked *binary only* below.
+3. **Earlier scans** over all history, before the script, are marked
+   *one-off*. They used the same rules and printed counts only.
+
+### Claude Code
+
+- **One reply is several records.** Each content block (thinking, text, a
+  tool call) is its own `assistant` record, and they share `message.id`.
+  `usage` is the same on every record of one message: 17822 messages, 0
+  records differ. Context use is `input_tokens + cache_creation_input_tokens
+  + cache_read_input_tokens + output_tokens` of the newest one.
+- **A prompt a person typed** is a `user` record with `origin.kind: "human"`.
+  `promptSource` is `typed` (1336), `suggestion_accepted` (36) or `queued`
+  (9). A `claude -p` prompt has `promptSource: "sdk"` and no `origin` (225
+  records, *one-off*; none in the 250 newest). A prompt with a pasted image
+  has array content (7).
+- **Not a prompt:** a task notification (`origin.kind: "task-notification"`,
+  681), an `isMeta` record (51), an `isCompactSummary` record (30), a tool
+  result (`toolUseResult`, 17871), a local slash command (`<command-name>`
+  with no `origin`, 6) and its `<local-command-stdout>` (5). A slash command
+  that runs a skill has `origin.kind: "human"`, so it counts, shown as
+  `/name args`.
+- **A prompt taken mid-turn** is an `attachment` of type `queued_command`
+  with `commandMode: "prompt"` and `origin.kind: "human"` (229). Its `prompt`
+  is an object, not a string, when an image was pasted (2). One with
+  `commandMode: "task-notification"` is the harness's own (200).
+- **An interrupt** is a `user` record with no `origin`, an
+  `interruptedMessageId` key, and one text block, `[Request interrupted by
+  user]` or `[Request interrupted by user for tool use]` (5). A synthetic
+  reply (`model: "<synthetic>"`, "No response requested.") may follow it.
+- **An API error** is an `assistant` record with `isApiErrorMessage: true`
+  and `model: "<synthetic>"` (3). `error` was `server_error` and `apiError`
+  absent or `stream_idle_timeout`. *One-off*, over all history: `error` also
+  `authentication_failed`; `apiError` also `connection_failed`,
+  `computer_slept` and `consent_unanswered`. One error record with
+  `stop_reason: "tool_use"` was followed by a tool result: the turn went on,
+  so the reader counts it as running.
+- **A turn is over** when the newest deciding record is a reply with
+  `stop_reason: "end_turn"`. In 2066 of 2069 finished turns the order is a
+  reply with `end_turn`, then `system:stop_hook_summary`, then
+  `turn_duration`, with metadata records between (`pr-link`, `api-request`,
+  `data-flow-records` and others; the reader skips any type it does not
+  know). Of the other 3, two end on a synthetic reply with `stop_sequence`
+  and one has no hook summary. `stop_sequence` was seen only on synthetic
+  replies, so it decides nothing. A running turn ends on a tool call or a
+  tool result.
+- **The input queue.** `queue-operation` records: `enqueue` 1123, `dequeue`
+  692, `remove` with `reason: "absorbed_mid_turn"` 431. Replayed as a
+  first-in, first-out queue: 0 dequeues of an empty queue, 0 left at the
+  end. `popAll` was seen on 2.1.332 and 2.1.308 (*one-off*). The binary
+  dequeues by priority, so the order is right for prompts of one priority,
+  which is every prompt a person types. Task notifications are dropped from
+  the list. A prompt queued before the current turn and far back is missed
+  (#29).
+- **How far back each record lies**, in the 120 newest transcripts over
+  1 MiB:
+
+  | record | p50 | p90 | max |
+  |---|---|---|---|
+  | `ai-title` | 11K | 30K | 34K |
+  | `last-prompt` | 2K | 18K | 32K |
+  | a typed prompt | 1088K | 1962K | 7085K |
+  | `cwd` | 3K | 5K | 32K |
+  | `usage` | 6K | 9K | 162K |
+
+  So the reader always reads the last 256 KiB, for the session records, and
+  then reads on only until it has the prompt, the reply, the context and the
+  turn state, up to 16 MiB. Every typed prompt measured lies within the cap.
+- **`last-prompt` is not the prompt.** It matched the newest typed prompt in
+  113 of 120 transcripts and differed in 7 (*one-off*). The reader takes the
+  prompt from the `user` records.
+- **The name** is the newest `custom-title` record's `customTitle`, written
+  by `/rename` (*binary only*: no transcript here holds one; #30). The binary
+  appends it again later in the file and marks it last-wins. `agent-name` is
+  not used: the binary also writes it on its own (source `auto`). Nor is the
+  generated `ai-title` (card spec).
+- **Context window.** No transcript records it. `total_tokens_reminder`'s "N
+  tokens left" is a 15M budget, not the window. The table in
+  `server/transcript/models.ts` is from the model table of the claude-api
+  skill bundled with 2.1.334: 1M for every current model, 200K for
+  `claude-haiku-4-5`. A `[1m]` suffix on `requestedModel` means 1M. Real use
+  above 200K confirms it (*one-off* maxima): `claude-opus-5-5` 963,756,
+  `claude-opus-5` 965,692, `claude-fable-5-1` 552K, `claude-sonnet-5-5`
+  440K, `claude-fable-5-2` 281K. A model not in the table has no window.
+- **The question test** (card spec, section 7) over the final reply of each
+  finished turn: 2069 turns, 16 end on a question. 47 more have a `?` in
+  their last three lines but fail the test: mostly a question followed by
+  its options or a bracketed note. Filed as #28.
+- **The question tool.** `AskUserQuestion` input is `{questions: [{question,
+  header, multiSelect, options: [{label, description, preview?}]}]}`.
+- **Subagents** write to `<project>/<sessionId>/subagents/agent-<id>.jsonl`,
+  with `agent-<id>.meta.json` beside it (`agentType`, `description`,
+  `model`, `toolUseId`, `spawnDepth`, `finished`). The newest on this machine
+  are from 2.1.310 (2026-10-25); the 2.1.334 binary still writes this layout,
+  and a folder can nest. The card takes its subagent count from roost (card
+  spec); `claudeSubagents()` is for the detail view.
+- **`!` commands** write `<bash-input>` (7) and, on the next record,
+  `<bash-stdout>` and `<bash-stderr>` (7), both with no `origin`.
+
+### Codex
+
+- **`session_meta` is the first line** (250 of 250), with `id`, `cwd`,
+  `cli_version`, `originator`, `git` and `source`: `cli` 215, `exec` 20, an
+  object `{subagent: ...}` 15. The id in the file name is `session_meta.id`.
+- **The name** is `thread_name` in `~/.codex/session_index.jsonl`, lines of
+  `{id, thread_name, updated_at}` appended in time order. 915 ids, 2 written
+  more than once, so the last line wins. `codex exec` runs are not in it.
+- **A turn** is `task_started` (`turn_id`, `model_context_window`,
+  `turn_attribution.turn_trigger`: `user` 275, `guardian_review` 274, `exec`
+  20), then `turn_context` (`cwd`, `model`), the context Codex adds, an
+  `item_completed` `UserMessage`, the work, `AgentMessage` items (`phase`
+  `commentary` or `final_answer`), `token_count`, and `task_complete`.
+  Guardian reviews run in their own rollouts, with a subagent `source`.
+- **A prompt typed mid-turn** is a second `UserMessage` in one turn: 5 turns
+  (30 over all history, *one-off*). The reader counts it as the last prompt.
+- **An interrupt** is `turn_aborted` with `reason: "interrupted"`: none in
+  the 250 newest, 5 over all history, one on 0.171.0 (*one-off*).
+- **Context use** is `token_count.info.last_token_usage.total_tokens`
+  (`input_tokens + output_tokens`); the window is
+  `info.model_context_window`, 258400 (330 turns) or 475000 (239).
+- **Tools:** `custom_tool_call` `exec` 4663; `function_call` `sleep` 138,
+  `wait` 69, `send_message_to_user_async` 2, `request_user_input_async` 1,
+  whose arguments are `{questions: [{title, options: [string]}]}`. A call
+  and its output share `call_id`.
+- **Not recorded:** API errors and `!` shell commands (none in any rollout),
+  the input queue, and the branch after the session starts (`git.branch` in
+  `session_meta` is the start's). Those fields are unknown for Codex; the
+  card spec takes the branch from the transcript for Claude Code only.
+- **0.172.0** (one rollout) has the same records, plus `token_usage_record`,
+  `world_state` and `last_token_usage.cache_write_input_tokens`. The reader
+  needs no change.
+
+### Speed
+
+`test/transcript-speed.test.ts` builds the files at test time from made-up
+records: tool traffic, then one turn whose prompt lies 1 MB from the end.
+Median of five runs after one to warm the file cache, load average about 6:
+
+| file | time |
+|---|---|
+| Claude Code, 200 MB | 2.0 ms |
+| Codex, 200 MB | 1.6 ms |
+| Claude Code, prompt 7 MB back | 11.3 ms |
+| Claude Code, prompt 20 MB back (past the cap: prompt unknown) | 24.8 ms |
+
+The test fails above 50 ms for the two 200 MB files.

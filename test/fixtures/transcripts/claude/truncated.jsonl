@@ -1,0 +1,4 @@
+{"type":"custom-title","customTitle":"an older name","sessionId":"0a0a0a0a-0000-4000-8000-000000000001"}
+{"type":"permission-mode","permissionMode":"default","sessionId":"0a0a0a0a-0000-4000-8000-000000000001"}
+{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":"Add a health check to the server"},"uuid":"u-1","timestamp":"2026-12-01T10:00:00.000Z","origin":{"kind":"human"},"promptSource":"typed","turnOrigin":{"kind":"human"},"cwd":"/work/demo","sessionId":"0a0a0a0a-0000-4000-8000-000000000001","version":"2.1.333","gitBranch":"main"}
+{"parentUuid":"u-2","isSidechain":false,"type":"assistant","message":{"id":"msg_99","content":[{"type":"text","text":"half wri
