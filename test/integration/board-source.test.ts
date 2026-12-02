@@ -103,17 +103,31 @@ describe('the model against a real roost', () => {
     expect(ms).toBeLessThan(1_000);
   });
 
-  it('keeps a pane that closed while working, as died (row 1)', async () => {
+  it('removes a working pane closed with roost close --force', async () => {
+    const leaving = await server.spawnAgent({ name: 'force-closed-agent' });
+    await leaving.working();
+    const { key } = await cardUntil(leaving, (c) => c.column === 'working', 'force-closed-agent in WORKING');
+    expect((await server.roost(['close', '--force', leaving.pane])).code).toBe(0);
+    expect(await leaving.expectClosed()).toMatchObject({ from: 'working', reason: 'roost close --force' });
+    await waitFor(() => changes.some((c) => c.t === 'gone' && c.key === key), { what: 'the card to be removed' });
+    expect(cardOf(leaving)).toBeUndefined();
+  });
+
+  it('keeps an exited pane that was blocked, as died (row 1)', async () => {
     const leaving = await server.spawnAgent({ name: 'leaving-agent' });
     await leaving.working();
-    await cardUntil(leaving, (c) => c.column === 'working', 'leaving-agent in WORKING');
-    const key = cardOf(leaving)!.key;
-    await leaving.close();
+    await leaving.blocked();
+    const { key } = await cardUntil(leaving, (c) => c.column === 'attention', 'leaving-agent in ATTENTION');
+    expect(await leaving.close()).toMatchObject({ from: 'blocked', reason: 'exited' });
     const died = await waitFor(() => cards().find((c) => c.key === key && c.chip === 'failed'), {
       what: 'a died card for leaving-agent',
       limitMs: 15_000,
     });
-    expect(died).toMatchObject({ column: 'done', group: 'ended', reason: 'died: the pane closed while it was working' });
+    expect(died).toMatchObject({
+      column: 'done',
+      group: 'ended',
+      reason: 'died: the pane closed while it was blocked (the pane program exited)',
+    });
   });
 });
 

@@ -41,6 +41,7 @@ the run token with `0123456789ab`. The fleet reader's unit tests
 |---|---|
 | `status-fleet.json` | `roost status --json`, as printed |
 | `events.ndjson` | `roost events`, as printed |
+| `events-closed.ndjson` | roost 0.18.0 close lines from a throwaway server, with its run token replaced. Includes both roost close commands, pane/window/session kills, programs exiting in three states, a reconciliation without a removal hint, and reconciliation after the server stopped. The last line was read with roost's event reader using the recorded boot key |
 | `read-done.json` | `roost read --json` for the done pane |
 | `status-not-running.json` | `roost status --json` on a socket with no server |
 | `status-new-fields.json` | `status-fleet.json` with fields roost has never printed (at the top, on a pane, in a dialog) and a state the board does not know |

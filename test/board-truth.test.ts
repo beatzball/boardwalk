@@ -52,7 +52,7 @@ describe('the fixture transcripts say what the rows need', () => {
 });
 
 describe('the truth table (card spec, section 7), read from the top', () => {
-  it('row 1: a pane that closed while it was working is a died card, last in DONE, still failed', () => {
+  it('row 1: a pane that closed unexpectedly is a died card, last in DONE, still failed', () => {
     const model = new FleetModel(HOME);
     model.applySnapshot(snapshot([recordedPane('%1')]));
     model.applyEvent(event({ pane: '%1', event: 'closed', from: 'working', to: null, ts: RECENT }), NOW);
@@ -62,7 +62,7 @@ describe('the truth table (card spec, section 7), read from the top', () => {
       column: 'done',
       group: 'ended',
       chip: 'failed',
-      reason: 'died: the pane closed while it was working',
+      reason: 'died: the pane closed while it was working (roost did not report a close reason)',
     });
   });
 

@@ -716,6 +716,11 @@ export class FakeAgent {
   async close(): Promise<RoostEvent> {
     await this.run('exit');
     await waitFor(async () => (await this.status()) === undefined, { what: `${this.name}'s pane to close` });
+    return this.expectClosed();
+  }
+
+  /** Wait for the close when a test closed the pane from outside the agent. */
+  async expectClosed(): Promise<RoostEvent> {
     return waitFor(
       async () => (await this.server.events(this.pane)).find((e) => e.event === 'closed'),
       { what: `roost to log ${this.name}'s pane as closed` },

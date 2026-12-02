@@ -3,9 +3,11 @@
  * event line", the event log read at start, and a pane a status read no
  * longer lists. Over the recorded status document and event lines.
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Card } from '../board/card.js';
 import { DIED_FOR_MS, FleetModel } from '../server/board/model.js';
+import { parseEvent } from '../server/fleet/events.js';
 import { event, options, recordedEvents, recordedPane, recordedPanes, snapshot } from './lib/fleet-facts.js';
 
 const NOW = 1_796_183_200_000;
@@ -130,12 +132,17 @@ describe('applying an event line (section 9)', () => {
     expect(only(model)).toMatchObject({ chip: 'done', background: null });
   });
 
-  it('closed: a died card from working, blocked or error; removed from anything else', () => {
+  it('a legacy close without a reason keeps a died card from blocked', () => {
     const model = modelOf('%1', '%2', '%3');
     model.applyEvent(event({ pane: '%2', event: 'closed', from: 'blocked', to: null }), NOW);
     model.applyEvent(event({ pane: '%3', event: 'closed', from: 'done', to: null }), NOW);
     const cards = byKey(model.cards(NOW));
-    expect(cards['p-ves-m71-0']).toMatchObject({ column: 'done', group: 'ended', chip: 'failed', reason: 'died: the pane closed while it was blocked' });
+    expect(cards['p-ves-m71-0']).toMatchObject({
+      column: 'done',
+      group: 'ended',
+      chip: 'failed',
+      reason: 'died: the pane closed while it was blocked (roost did not report a close reason)',
+    });
     expect(cards['p-ya1-z1f-w']).toBeUndefined();
   });
 
@@ -208,7 +215,7 @@ describe('the event log, read once at start (step 1)', () => {
       column: 'done',
       group: 'ended',
       chip: 'failed',
-      reason: 'died: the pane closed while it was working',
+      reason: 'died: the pane closed while it was working (roost did not report a close reason)',
       turn: 5,
     });
   });
@@ -219,6 +226,49 @@ describe('the event log, read once at start (step 1)', () => {
     model.expire(NOW + DIED_FOR_MS - 1000);
     expect(model.cards(NOW)).toHaveLength(1);
     model.expire(NOW + DIED_FOR_MS);
+    expect(model.cards(NOW)).toEqual([]);
+  });
+});
+
+describe('close reasons recorded from roost 0.18.0 (#69)', () => {
+  const lines = readFileSync(new URL('./fixtures/roost/events-closed.ndjson', import.meta.url), 'utf8')
+    .trim().split('\n').map(parseEvent);
+
+  it.each([
+    ['working', 'roost close', null],
+    ['working', 'roost close --force', null],
+    ['working', 'kill-pane', null],
+    ['working', 'kill-window', null],
+    ['working', 'kill-session', null],
+    ['working', 'exited', null],
+    ['blocked', 'exited', 'died: the pane closed while it was blocked (the pane program exited)'],
+    ['error', 'exited', 'died: the pane closed while it was in error (the pane program exited)'],
+    ['working', 'unknown', 'died: the pane closed while it was working (roost could not determine the close reason)'],
+    ['working', 'server-gone', 'died: the pane closed while it was working (the roost server stopped)'],
+  ])('from %s with reason %s, live and at startup', (from, reason, cardReason) => {
+    const line = lines.find((e) => e?.from === from && e.reason === reason);
+    if (!line) throw new Error(`missing close fixture for ${from}: ${reason}`);
+    expect(line.event).toBe('closed');
+    const now = line.ts * 1000 + 1;
+    const live = new FleetModel(HOME);
+    live.applySnapshot(snapshot([recordedPane('%1', { id: line.pane, state: from })]));
+    expect(live.cards(now)).toHaveLength(1);
+    live.applyEvent(line, now);
+    const replay = new FleetModel(HOME);
+    replay.applyLog([line], now);
+    for (const model of [live, replay]) {
+      if (cardReason === null) {
+        expect(model.cards(now)).toEqual([]);
+      } else {
+        expect(model.cards(now)).toMatchObject([{ column: 'done', group: 'ended', chip: 'failed', reason: cardReason }]);
+      }
+    }
+  });
+
+  it('ignores a duplicate close with less evidence on startup', () => {
+    const model = new FleetModel(HOME);
+    const closed = event({ pane: '%1', event: 'closed', from: 'working', reason: 'roost close' });
+    model.applyLog([closed, { ...closed, reason: 'unknown', cursor: 'c-2' }], NOW);
     expect(model.cards(NOW)).toEqual([]);
   });
 });

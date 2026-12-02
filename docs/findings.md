@@ -5,6 +5,21 @@ measured, how, on which versions, and when, so a reader can repeat it. Plan
 section 10 lists what still has to be measured; issue #10 tracks the five
 unknowns from plan section 8.
 
+## Close reasons (issue #69)
+
+Measured 2026-12-02 with roost 0.18.0 and tmux 3.6 on a throwaway server
+with fake agents. The `closed` line gives the last logged badge and a
+close reason. Plain `roost close` refuses a live `working` badge. Clearing
+that badge without a new state event let the test record `roost close`
+with `from: "working"`. With `--force`, the working badge stayed in place
+until the close.
+
+Pane, window and session kills each have their own reason.
+A program exiting reports `exited` without an exit status. Reconciling a
+removed window without a hook's removal hint reported `unknown`.
+Reconciling the old boot after stopping the server reported `server-gone`.
+The recordings are in `test/fixtures/roost/events-closed.ndjson`.
+
 ## The cost of a board build (issue #10, item 1)
 
 Measured 2026-12-01. roost 0.15.0, tmux 3.6, Node 24.22.1, macOS 26.3 on an

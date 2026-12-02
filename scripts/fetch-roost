@@ -22,8 +22,8 @@
 #   4. Say in the pull request what changed in roost that the board reads.
 set -euo pipefail
 
-ROOST_TAG=v0.16.0
-ROOST_COMMIT=3afab3aafe9b3751e3e8903de2832d1aa2bf5b1d
+ROOST_TAG=v0.18.0
+ROOST_COMMIT=91a94515729a7112339b17067c370afe73c11b37
 ROOST_REPO=https://github.com/beatzball/roost
 
 dir="${1:?usage: scripts/fetch-roost DIR}"
