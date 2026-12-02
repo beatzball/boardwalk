@@ -124,5 +124,5 @@ the conventions the code will follow.
   a reader who has scrolled down stays on what they were reading (#88).
 - roost's recorded reply is no longer drawn as the newest message when it
   is older than the transcript's last turn. It takes the place of the
-  transcript's message with the same words, or is shown apart as an earlier
-  turn's reply (#84).
+  transcript's copy of the same turn, or is shown apart as an earlier
+  turn's reply, below the conversation (#84).

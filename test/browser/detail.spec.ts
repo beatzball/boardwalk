@@ -22,7 +22,10 @@
  *   new message goes in above; a planted control turns the page's scrolling
  *   off and must fail the check;
  * - roost's reply from an earlier turn stays in that turn's place, below
- *   the transcript's newer turn, never on top as the newest.
+ *   the transcript's newer turn, never on top as the newest;
+ * - while the next turn runs, roost's earlier reply, shown apart, is below
+ *   the list, and the new prompt is on top, in view; a planted control
+ *   moves it above the list and must fail the check.
  *
  * This file starts its own roost server and board, so its agents never show
  * on another file's board. The board gets a stand-in `claude` that lists no
@@ -46,6 +49,10 @@ const LONG_FIRST = 'LONG-START of a very long reply.';
 const LONG_LAST = 'LONG-END is the last line of the reply.';
 const LONG = `${LONG_FIRST}\n\n${Array.from({ length: 1600 }, (_, i) => `word${i}`).join(' ')}\n\n${LONG_LAST}`;
 
+/** follower's two prompts: the first gets LONG as its reply. */
+const FOLLOW_FIRST = 'Write the long report.';
+const FOLLOW_NEXT = 'Now shorten it to one paragraph.';
+
 let server: RoostServer;
 let board: StartedBoard;
 let talker: FakeAgent;
@@ -54,6 +61,7 @@ let long: FakeAgent;
 let leaver: FakeAgent;
 let reader: FakeAgent;
 let behind: FakeAgent;
+let follower: FakeAgent;
 
 /** The turns written to reader's transcript so far. */
 let readerTurns = 0;
@@ -81,16 +89,16 @@ function record(agent: FakeAgent, id: string, fields: Record<string, unknown>): 
   });
 }
 
-function promptRecord(agent: FakeAgent, n: number): string {
+function promptRecord(agent: FakeAgent, n: number, text = promptOf(n)): string {
   return record(agent, `1${pad(n)}`, {
     type: 'user',
-    message: { role: 'user', content: promptOf(n) },
+    message: { role: 'user', content: text },
     origin: { kind: 'human' },
     promptSource: 'typed',
   });
 }
 
-function replyRecord(agent: FakeAgent, n: number): string {
+function replyRecord(agent: FakeAgent, n: number, text = replyOf(n)): string {
   return [
     record(agent, `2${pad(n)}`, {
       type: 'assistant',
@@ -99,7 +107,7 @@ function replyRecord(agent: FakeAgent, n: number): string {
         type: 'message',
         role: 'assistant',
         model: 'claude-fixture',
-        content: [{ type: 'text', text: replyOf(n) }],
+        content: [{ type: 'text', text }],
         stop_reason: 'end_turn',
         usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 5 },
       },
@@ -138,6 +146,7 @@ test.beforeAll(async () => {
   hostile = await server.spawnAgent({ name: 'hostile' });
   reader = await server.spawnAgent({ name: 'reader' });
   behind = await server.spawnAgent({ name: 'behind' });
+  follower = await server.spawnAgent({ name: 'follower' });
   long = await server.spawnAgent({ name: 'long' });
   leaver = await server.spawnAgent({ name: 'leaver' });
   for (const agent of [talker, leaver]) {
@@ -166,6 +175,10 @@ test.beforeAll(async () => {
   await behind.working();
   await behind.transcriptAppend('claude-turn-peck.jsonl');
   await behind.done();
+  // follower: one turn whose reply is many screens tall.
+  writeFileSync(follower.transcript, `${promptRecord(follower, 1, FOLLOW_FIRST)}\n${replyRecord(follower, 1, LONG)}\n`);
+  await follower.working();
+  await follower.done(LONG);
   board = await startBoard(server, env);
 });
 
@@ -484,5 +497,50 @@ test("roost's reply from an earlier turn stays in that turn's place, under the t
   // Once each, and nothing apart.
   await expect(message(page, REPLY)).toHaveCount(1);
   await expect(conversation(page).getByRole('region', { name: 'Earlier reply' })).toHaveCount(0);
+  await page.context().close();
+});
+
+/** The check: the newest message is first and in view, and the earlier reply is drawn below the list. */
+async function expectEarlierBelow(page: Page, newest: string): Promise<void> {
+  const earlier = conversation(page).getByRole('region', { name: 'Earlier reply' });
+  await expect(earlier).toHaveCount(1);
+  await expectNewestFirst(page, newest, FOLLOW_FIRST);
+  const last = messages(page).getByRole('listitem').last();
+  const lastBox = await last.boundingBox();
+  if (!lastBox) throw new Error('the last message is not drawn');
+  expect(await topOf(earlier), 'the earlier reply is below the list').toBeGreaterThanOrEqual(lastBox.y + lastBox.height);
+}
+
+test("while the next turn runs, roost's earlier reply is below the list, and the new prompt is in view (review of #96)", async ({ browser }) => {
+  const page = await open(browser);
+  await page.goto(`${board.url}/card/${await keyOf(follower)}`);
+  await expectNewestFirst(page, LONG_FIRST, FOLLOW_FIRST);
+
+  // The next prompt: in the transcript, and the badge to working. roost's
+  // reply is now turn 1's, stale, and the page shows it apart.
+  appendFileSync(follower.transcript, `${promptRecord(follower, 2, FOLLOW_NEXT)}\n`);
+  await follower.working();
+  await expectEarlierBelow(page, FOLLOW_NEXT);
+  await page.context().close();
+});
+
+test('planted control, must fail the check: the earlier reply drawn above the list', async ({ browser }) => {
+  const page = await open(browser);
+  await page.goto(`${board.url}/card/${await keyOf(follower)}`);
+  await expectEarlierBelow(page, FOLLOW_NEXT);
+  // Where it was before the review: above the list.
+  await page.evaluate(() => {
+    for (const p of document.querySelectorAll('page-card-key')) {
+      const root = p.shadowRoot?.querySelector('bw-detail')?.shadowRoot;
+      const list = root?.querySelector('ol.messages');
+      const earlier = root?.querySelector('section.other');
+      if (list && earlier) list.before(earlier);
+    }
+  });
+  const failure = await expectEarlierBelow(page, FOLLOW_NEXT).then(
+    () => null,
+    (err: Error) => err,
+  );
+  expect(failure, 'the check passed with the earlier reply above the list').not.toBeNull();
   await page.context().close();
 });

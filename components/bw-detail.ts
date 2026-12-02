@@ -483,12 +483,6 @@ export class BwDetail extends LitElement {
       </section>
       <section class="conversation" aria-label="Conversation">
         ${d.notes.length ? html`<ul class="notes">${d.notes.map((n) => html`<li>${n}</li>`)}</ul>` : nothing}
-        ${d.other
-          ? html`<section class="other" aria-label=${d.other.kind === 'screen' ? 'Screen' : 'Earlier reply'}>
-              <p>${otherLabel(d.other)}</p>
-              <pre class="sensitive">${d.other.text}</pre>
-            </section>`
-          : nothing}
         ${d.messages.length
           ? html`<ol class="messages" aria-label="Messages">
               ${repeat(
@@ -498,6 +492,17 @@ export class BwDetail extends LitElement {
               )}
             </ol>`
           : nothing}
+        ${
+          // Below the list, never above it: an earlier turn's reply, shown
+          // whole while the next turn runs, would push the newest message
+          // out of view (review of #96).
+          d.other
+            ? html`<section class="other" aria-label=${d.other.kind === 'screen' ? 'Screen' : 'Earlier reply'}>
+                <p>${otherLabel(d.other)}</p>
+                <pre class="sensitive">${d.other.text}</pre>
+              </section>`
+            : nothing
+        }
         ${d.before !== null
           ? html`<p class="earlier">
               <button type="button" ?disabled=${this.loadingEarlier} @click=${() => this.askEarlier()}>

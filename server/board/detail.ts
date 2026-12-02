@@ -11,10 +11,11 @@
  *
  * - `source` `reply` or `record` with `stale: false` is the reply. It takes
  *   the place of the transcript's message with the same words (roost's copy
- *   is whole), and is added as the newest message only when it is newer than
- *   the transcript's last prompt (`withRoostReply` has the rules). One older
- *   than that, whose words are not on the page, is shown apart, as an
- *   earlier turn's reply (#84);
+ *   is whole) when there is evidence they are the same turn's reply, and
+ *   is added as the newest message only when it is newer than the
+ *   transcript's last prompt (`withRoostReply` has the rules). One with no
+ *   place among the messages is shown apart, as an earlier turn's reply
+ *   (#84);
  * - `stale: true` is an earlier turn's reply on a pane that is busy now, and
  *   `source: "screen"` is the screen. Each is shown apart, labelled, as
  *   text, never as the reply.
@@ -23,7 +24,7 @@
  * (markdown.ts). Prompts, commands and errors stay text.
  */
 import { createHash } from 'node:crypto';
-import type { Card, Warning } from '../../board/card.js';
+import type { Card, CardReply, Warning } from '../../board/card.js';
 import {
   DETAIL_PAGE,
   type CardDetail,
@@ -142,29 +143,49 @@ export interface WithRoostReply {
 }
 
 /**
+ * Did the transcript's last turn end, with `chats[lastAgent]` as its reply?
+ * `ended` is the card's reply from the transcript summary (Claude Code,
+ * Codex): `final` when the transcript says its turn is over and that text
+ * ended it. Its words must be the end of the page's last message from the
+ * agent, so a summary read after the page cannot speak for a message the
+ * page does not have.
+ */
+function lastTurnEnded(chats: readonly ChatMessage[], lastPrompt: number, lastAgent: number, ended: CardReply | null): boolean {
+  if (!ended?.final || lastAgent < lastPrompt || lastAgent < 0) return false;
+  const words = ended.text.replace(/\s+/g, '');
+  return words.length > 0 && chats[lastAgent]!.text.replace(/\s+/g, '').endsWith(words);
+}
+
+/**
  * The conversation with roost's reply in it, never shown as newer than it
- * is (#84). In order:
+ * is (#84). A transcript message gives its place to roost's copy only when
+ * there is evidence the two are the same turn's reply: words alone are not
+ * enough, since an agent can end two turns with the same "Done.". The first
+ * rule that holds places it:
  *
- * 1. the same words as the agent's last message after the last prompt: it
- *    takes that message's place;
+ * 1. the same words as the agent's last message after the last prompt: the
+ *    transcript's newest turn ends with roost's reply, so it takes that
+ *    message's place;
  * 2. the transcript has no reply after its last prompt yet, and roost's
  *    reply is not older than that prompt: it goes at the end. roost can
  *    record a turn's reply before the harness has written it to its
  *    transcript;
- * 3. the same words as an earlier message of the agent's: it takes the
- *    newest such message's place, where the transcript has it. It is that
- *    older reply, not a new one;
- * 4. newer than the last prompt (`since`): it goes at the end. A turn the
- *    transcript has not written yet, or words the two copies give each their
- *    own way;
- * 5. otherwise it is older than the transcript's last turn, and its words
- *    are not on this page: it is shown apart, as an earlier turn's reply.
+ * 3. there is evidence roost's reply is older than the transcript's newest
+ *    turn: it came before the last prompt (`since`), or that turn is over
+ *    and ended with other words (`ended`). Then it takes the place of the
+ *    newest earlier message from the agent with the same words, skipping
+ *    one whose prompt came after roost's reply;
+ * 4. newer than the last prompt: it goes at the end. Most often the
+ *    transcript has this turn's earlier words ("Checking now.") but not yet
+ *    the reply that ended it; or a turn the transcript has not written;
+ * 5. otherwise it is shown apart, as an earlier turn's reply.
  */
 export function withRoostReply(
   chats: readonly ChatMessage[],
   r: ReplyRead,
   render: DetailDeps['render'],
   since: number | null,
+  ended: CardReply | null = null,
 ): WithRoostReply {
   const messages = chats.map((m) => fromChat(m, render));
   let lastPrompt = -1;
@@ -183,8 +204,21 @@ export function withRoostReply(
   if (lastAgent > lastPrompt && sameReply(chats[lastAgent]!, r.text)) return inPlace(lastAgent);
   const after = afterLastPrompt(chats, lastPrompt, since);
   if (lastAgent < lastPrompt && after !== false) return atEnd();
-  for (let i = lastAgent; i >= 0; i--) {
-    if (chats[i]!.role === 'assistant' && sameReply(chats[i]!, r.text)) return inPlace(i);
+  if (after === false || lastTurnEnded(chats, lastPrompt, lastAgent, ended)) {
+    // Each message's prompt: the last one before it on the page, -1 for none.
+    let prompt = -1;
+    const promptOf = chats.map((m, i) => (m.role === 'user' ? (prompt = i) : prompt));
+    // Newest first. The agent's last message was rule 1's, and is not the
+    // same. An earlier one in the last turn can be: the page draws a turn
+    // the harness started itself (a task notification) inside the turn
+    // before it.
+    for (let i = lastAgent; i >= 0; i--) {
+      if (chats[i]!.role !== 'assistant') continue;
+      const p = promptOf[i]!;
+      const promptAt = p >= 0 ? chats[p]!.at : null;
+      if (since !== null && promptAt !== null && promptAt > since) continue;
+      if (sameReply(chats[i]!, r.text)) return inPlace(i);
+    }
   }
   if (after === true) return atEnd();
   return { messages, other: { kind: 'stale', text: firstChars(r.text, MESSAGE_CHARS), turn: r.turn, state: r.state } };
@@ -252,7 +286,7 @@ export async function readCardDetail(source: CardSource, key: string, model: str
   let messages: DetailMessage[] | null = null;
   let other: OtherRead | null = null;
   if (read && read.ok) {
-    if (isCurrentReply(read.reply)) ({ messages, other } = withRoostReply(chats, read.reply, deps.render, target.card.since));
+    if (isCurrentReply(read.reply)) ({ messages, other } = withRoostReply(chats, read.reply, deps.render, target.card.since, target.card.reply));
     else other = otherOf(read.reply);
   } else if (read && !read.ok) {
     warnings.push(...read.warnings.map((w) => ({ code: w.code, text: w.text })));

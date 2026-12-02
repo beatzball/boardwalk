@@ -294,6 +294,10 @@ its whole conversation. Added 2026-12-02 (#88, #84):
 - **A new message goes in at the top.** A reader who has scrolled down from
   the newest message stays on what they were reading: the page scrolls by
   as much as the messages above it moved.
+- **What is shown apart goes below the list**, above the button: roost's
+  stale reply and the pane's screen. A stale reply is an earlier turn's,
+  shown whole while the next turn runs; above the list it would push the
+  newest message out of view.
 - **roost's reply is never placed as newer than it is.** A read with
   `source` `reply` or `record` and `stale: false` wins over the transcript's
   copy. "Newer than the last prompt" means the pane's `since` is at or after
@@ -304,8 +308,13 @@ its whole conversation. Added 2026-12-02 (#88, #84):
   2. the transcript has no reply after its last prompt yet, and roost's
      reply is not older than that prompt (or a time is missing): it is the
      newest message;
-  3. the same words as an earlier message from the agent: it takes the
-     newest such message's place;
+  3. there is evidence it is older than the transcript's newest turn: it
+     came before the last prompt, or the transcript says that turn is over
+     and ended with other words (the card's reply, `final`). Then it takes
+     the place of the newest earlier message from the agent with the same
+     words, skipping one whose prompt came after the pane's `since`.
+     Words alone are no evidence: an agent can end two turns with the same
+     "Done.";
   4. newer than the last prompt: it is the newest message;
   5. otherwise it is shown apart, as an earlier turn's reply.
 

@@ -61,9 +61,9 @@ export interface DetailMessage {
 
 /**
  * roost's newest read when it is not a current reply, shown apart and
- * labelled, never as the reply: `stale` is a reply from an earlier turn, on
- * a pane that is busy now or older than the transcript's last prompt;
- * `screen` is what the pane's screen shows.
+ * labelled, never as the reply, below the conversation: `stale` is a reply
+ * from an earlier turn, on a pane that is busy now, or one with no place
+ * among the transcript's messages; `screen` is what the pane's screen shows.
  */
 export interface OtherRead {
   kind: 'stale' | 'screen';
