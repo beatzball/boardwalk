@@ -2,7 +2,7 @@ import { css, html, isServer } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { definePageData } from '@beatzball/litro';
 import { LitroPage, pageReset } from '@beatzball/litro/runtime';
-import { conversationMark, withEarlier, withNewest, type CardDetail } from '../../board/detail.js';
+import { afterEarlier, afterNewest, conversationMark, type CardDetail } from '../../board/detail.js';
 import { joinFeed, type Membership } from '../../board/feed-browser.js';
 import { decodePageDetail, failedDetail, keyFromParam, loadPageDetail } from '../../board/page-detail.js';
 import { cardDetail, earlierMessages } from '../../server/board/detail.server.js';
@@ -17,7 +17,9 @@ import '../../components/bw-detail.js';
  * The feed carries cards, not conversations. When this card's conversation
  * may have moved on (a turn started or ended, a new prompt or reply; see
  * `conversationMark`), the page reads the newest page again with the
- * `cardDetail` action, and keeps any earlier messages it loaded. A card that
+ * `cardDetail` action, and keeps any earlier messages it loaded, unless the
+ * transcript is a new one (`/clear` keeps the card): then it starts over
+ * from the new transcript's newest page (`afterNewest`). A card that
  * goes from the feed has closed: the page reads it once more, and the server
  * answers from its transcript and roost's kept replies.
  */
@@ -134,11 +136,9 @@ export class CardPage extends LitroPage {
       const was = this.detail();
       const next = await cardDetail({ key: this.followKey() });
       if (!this.isConnected) return;
-      this.current = {
-        ...next,
-        messages: withNewest(was.messages, next.messages),
-        before: this.hasEarlier ? was.before : next.before,
-      };
+      const after = afterNewest(was, next, this.hasEarlier);
+      this.current = after.detail;
+      this.hasEarlier = after.hasEarlier;
     } catch (err) {
       // The last good conversation stays, with a line that says it is not current.
       const why = err instanceof Error ? err.message : String(err);
@@ -160,15 +160,15 @@ export class CardPage extends LitroPage {
     this.loadingEarlier = true;
     this.requestUpdate();
     try {
-      const page = await earlierMessages({ key: this.followKey(), before: was.before });
-      const now = this.detail();
-      this.hasEarlier = true;
-      this.current = {
-        ...now,
-        messages: withEarlier(now.messages, page.messages),
-        before: page.before,
-        notes: [...now.notes, ...page.notes.filter((n) => !now.notes.includes(n))],
-      };
+      const page = await earlierMessages({ key: this.followKey(), before: was.before, conversation: was.conversation });
+      const merged = afterEarlier(this.detail(), was.conversation, page);
+      if (merged) {
+        this.hasEarlier = true;
+        this.current = merged;
+      } else {
+        // The transcript changed under the page: start over from the new one.
+        void this.readNewest();
+      }
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
       const now = this.detail();

@@ -115,11 +115,21 @@ test('a card opens from the board, and a new reply shows up without a reload', a
   await page.evaluate(() => ((window as unknown as Record<string, unknown>).__sameLoad = true));
 
   // The turn ends as a harness ends one: `roost reply` records the reply,
-  // then the badge goes to done.
+  // then the badge goes to done. The transcript is not written for this
+  // turn, as when roost has a reply before the harness has written it down.
   await talker.working();
   await talker.done(NEW_REPLY);
   await expectShown(conversation(page).getByText(NEW_REPLY, { exact: true }));
   await expect(message(page, NEW_REPLY)).toContainText('the reply roost recorded, turn 2');
+  // Turn 1's reply is still there, once, before it: turn 2's did not take its place.
+  await expectShown(conversation(page).getByText(REPLY, { exact: true }));
+  await expect(message(page, REPLY)).not.toContainText('the reply roost recorded');
+  await expectShown(conversation(page).getByText(PROMPT, { exact: true }));
+  const words = await messages(page).getByRole('listitem').allTextContents();
+  const turn1 = words.findIndex((w) => w.includes(REPLY));
+  const turn2 = words.findIndex((w) => w.includes(NEW_REPLY));
+  expect(turn1, 'turn 1\'s reply is shown').toBeGreaterThanOrEqual(0);
+  expect(turn2, 'turn 2\'s reply comes after turn 1\'s').toBeGreaterThan(turn1);
   expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__sameLoad)).toBe(true);
   await page.context().close();
 });

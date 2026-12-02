@@ -74,6 +74,6 @@ the conventions the code will follow.
   never as the reply. The agent's words are rendered from Markdown on the
   server, with code highlighted; raw HTML in a reply is shown as text,
   pictures are not fetched, and only web links are links. The page follows
-  the conversation through the board's live feed. A pane that closed while
-  the board ran still opens for a day, from its transcript and roost's kept
-  replies.
+  the conversation through the board's live feed; after `/clear` it shows
+  the new conversation and says so. A pane that closed while the board ran
+  still opens for a day, from its transcript and roost's kept replies.

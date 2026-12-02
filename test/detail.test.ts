@@ -8,9 +8,20 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { html } from 'lit';
 import { render } from '@lit-labs/ssr';
 import { collectResult } from '@lit-labs/ssr/lib/render-result.js';
-import { conversationMark, detailPath, withEarlier, withNewest, type CardDetail, type DetailMessage } from '../board/detail.js';
+import {
+  afterEarlier,
+  afterNewest,
+  conversationMark,
+  detailPath,
+  NEW_CONVERSATION,
+  withEarlier,
+  withNewest,
+  type CardDetail,
+  type DetailMessage,
+  type EarlierPage,
+} from '../board/detail.js';
 import { decodePageDetail, encodePageDetail, keyFromParam, loadPageDetail, setDetailLoader } from '../board/page-detail.js';
-import { readCardDetail, readEarlier, UNKNOWN_CARD, withRoostReply, type DetailDeps } from '../server/board/detail.js';
+import { conversationOf, readCardDetail, readEarlier, UNKNOWN_CARD, withRoostReply, type DetailDeps } from '../server/board/detail.js';
 import { renderMarkdown } from '../server/board/markdown.js';
 import { MemorySource } from '../server/board/source.js';
 import type { ReplyRead, ReplyResult } from '../server/fleet/index.js';
@@ -96,7 +107,8 @@ describe('reading a card', () => {
   it('reads the newest page of the transcript, 100 messages, and roost read for the pane', async () => {
     const { s, c } = sourceWith();
     const calls: Calls = { conversation: [], replies: [] };
-    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS, 7), { ok: true, reply: reply() }, calls));
+    const same = reply({ text: 'Merged the fix (from the transcript).' });
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS, 7), { ok: true, reply: same }, calls));
     expect(calls.conversation).toEqual([{ path: '/t/a.jsonl', opts: { limit: 100 } }]);
     expect(calls.replies).toEqual(['p-abc-def-g']);
     expect(d.status).toBe('open');
@@ -112,14 +124,36 @@ describe('reading a card', () => {
     expect(d.messages[2]).toMatchObject({ text: null, html: '<p>Fixed <strong>it</strong>.</p>\n' });
   });
 
-  it("roost's reply takes the place of the agent's last message after the last prompt", async () => {
+  it("roost's reply takes the place of the agent's last message after the last prompt, when it is the same reply", async () => {
     const { s, c } = sourceWith();
-    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: reply() }));
+    // The same words, joined another way: the transcript and the hook each
+    // join a reply's parts their own way.
+    const same = [...TWO_TURNS.slice(0, 5), chat(60, 'assistant', 'Merged\n\nthe  fix.')];
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page(same), { ok: true, reply: reply() }));
     expect(d.messages).toHaveLength(6);
     const last = d.messages.at(-1)!;
-    expect(last).toMatchObject({ id: '60', role: 'assistant', html: '<p>Merged the fix.</p>\n', roost: { turn: 4, final: true } });
+    expect(last).toMatchObject({ id: '60', at: 1_796_183_060, role: 'assistant', html: '<p>Merged the fix.</p>\n', roost: { turn: 4, final: true } });
     // The earlier words of the same turn stay.
     expect(d.messages[4]!.html).toContain('Merging.');
+  });
+
+  it("roost records turn 5 before the transcript has it: turn 4's reply stays, and turn 5's goes after it", async () => {
+    const { s, c } = sourceWith();
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: reply({ turn: 5, text: 'Deployed it.' }) }));
+    expect(d.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', '50', '60', 'r5']);
+    expect(d.messages[5]).toMatchObject({ at: 1_796_183_060, html: '<p>Merged the fix (from the transcript).</p>\n' });
+    expect(d.messages[5]!.roost).toBeUndefined();
+    expect(d.messages[6]).toMatchObject({ at: null, html: '<p>Deployed it.</p>\n', roost: { turn: 5 } });
+  });
+
+  it("a transcript copy that was cut is the same reply when roost's whole copy starts with it", async () => {
+    const { s, c } = sourceWith();
+    const whole = `${'word '.repeat(30)}the end.`;
+    const cut: ChatMessage = { ...chat(60, 'assistant', 'word '.repeat(20)), truncated: true };
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page([...TWO_TURNS.slice(0, 5), cut]), { ok: true, reply: reply({ text: whole }) }));
+    expect(d.messages.map((m) => m.id)).toEqual(['10', '20', '30', '40', '50', '60']);
+    expect(d.messages[5]!.html).toContain('the end.');
+    expect(d.messages[5]!.truncated).toBeUndefined();
   });
 
   it("is added at the end when the transcript has no reply after the last prompt", async () => {
@@ -210,11 +244,69 @@ describe('reading a card', () => {
   it('an earlier page reads before the cursor, and has no roost reply in it', async () => {
     const { s, c } = sourceWith();
     const calls: Calls = { conversation: [], replies: [] };
-    const p = await readEarlier(s, c.key, 7, deps(page(TWO_TURNS.slice(0, 2), null), { ok: true, reply: reply() }, calls));
+    const named = conversationOf(s.target(c.key)!);
+    const p = await readEarlier(s, c.key, 7, named, deps(page(TWO_TURNS.slice(0, 2), null), { ok: true, reply: reply() }, calls));
     expect(calls.conversation).toEqual([{ path: '/t/a.jsonl', opts: { limit: 100, before: 7 } }]);
     expect(calls.replies).toEqual([]);
-    expect(p).toMatchObject({ before: null, notes: [] });
+    expect(p).toMatchObject({ conversation: named, before: null, notes: [] });
     expect(p.messages.map((m) => m.id)).toEqual(['10', '20']);
+  });
+});
+
+describe('a new transcript under the same card (/clear)', () => {
+  it('the detail names its transcript by a hash, never its path; another transcript has another name', async () => {
+    const { s, c } = sourceWith();
+    const d = await readCardDetail(s, c.key, 'm-1', deps(page(TWO_TURNS), { ok: true, reply: reply() }));
+    expect(d.conversation).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(JSON.stringify(d)).not.toContain('/t/a.jsonl');
+    s.setTarget(c.key, { open: true, replyPane: 'p-abc-def-g', transcript: { path: '/t/b.jsonl', harness: 'claude' } });
+    const cleared = await readCardDetail(s, c.key, 'm-1', deps(page([]), { ok: true, reply: reply() }));
+    expect(cleared.conversation).not.toBe(d.conversation);
+    s.setTarget(c.key, { open: true, replyPane: 'p-abc-def-g', transcript: null });
+    expect((await readCardDetail(s, c.key, 'm-1', deps(null, { ok: true, reply: reply() }))).conversation).toBeNull();
+  });
+
+  it('an earlier page for the old transcript is not read: its cursor is an offset in the old one', async () => {
+    const { s, c } = sourceWith();
+    const old = conversationOf(s.target(c.key)!);
+    s.setTarget(c.key, { open: true, replyPane: 'p-abc-def-g', transcript: { path: '/t/b.jsonl', harness: 'claude' } });
+    const calls: Calls = { conversation: [], replies: [] };
+    const p = await readEarlier(s, c.key, 7, old, deps(page(TWO_TURNS), { ok: true, reply: reply() }, calls));
+    expect(calls.conversation).toEqual([]);
+    expect(p).toEqual({ conversation: conversationOf(s.target(c.key)!), messages: [], before: null, notes: [] });
+  });
+
+  it('a new read in the same transcript keeps what was loaded and, after an earlier page, the older cursor', () => {
+    const was = detail({ conversation: 'one', messages: [msg('5'), msg('10'), msg('20')], before: 3 });
+    const next = detail({ conversation: 'one', messages: [msg('10'), msg('20'), msg('30')], before: 9 });
+    expect(afterNewest(was, next, false).detail.before).toBe(9);
+    const after = afterNewest(was, next, true);
+    expect(after.hasEarlier).toBe(true);
+    expect(after.detail.before).toBe(3);
+    expect(after.detail.messages.map((m) => m.id)).toEqual(['5', '10', '20', '30']);
+  });
+
+  it('a new read in another transcript keeps nothing of the old one, and says so', () => {
+    const was = detail({ conversation: 'one', messages: [msg('5'), msg('900'), msg('1200')], before: 3 });
+    // Offsets in the new transcript start again: 900 here is another message.
+    const next = detail({ conversation: 'two', messages: [msg('0'), msg('400')], before: null });
+    const after = afterNewest(was, next, true);
+    expect(after.hasEarlier).toBe(false);
+    expect(after.detail.messages.map((m) => m.id)).toEqual(['0', '400']);
+    expect(after.detail.before).toBeNull();
+    expect(after.detail.notes).toEqual([NEW_CONVERSATION]);
+    // From a page that had no conversation to show, there is nothing to say.
+    expect(afterNewest(detail({ conversation: null }), next, false).detail.notes).toEqual([]);
+  });
+
+  it('an earlier page joins the view only when it is for the transcript shown', () => {
+    const now = detail({ conversation: 'one', messages: [msg('10'), msg('20')], before: 10 });
+    const earlier: EarlierPage = { conversation: 'one', messages: [msg('2'), msg('5')], before: null, notes: [] };
+    expect(afterEarlier(now, 'one', earlier)?.messages.map((m) => m.id)).toEqual(['2', '5', '10', '20']);
+    // The server's transcript changed before the page was read.
+    expect(afterEarlier(now, 'one', { ...earlier, conversation: 'two' })).toBeNull();
+    // The view moved to another transcript while the page was read.
+    expect(afterEarlier({ ...now, conversation: 'two' }, 'one', earlier)).toBeNull();
   });
 });
 
@@ -269,6 +361,7 @@ const detail = (fields: Partial<CardDetail> = {}): CardDetail => ({
   at: 1_796_183_200_000,
   card: card({ key: 'p-abc-def-g', name: 'api' }),
   status: 'open',
+  conversation: 'conversation-a',
   messages: [],
   before: null,
   notes: [],

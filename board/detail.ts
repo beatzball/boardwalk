@@ -90,6 +90,13 @@ export interface CardDetail {
   /** The card as the board has it; `null` when the key is unknown. */
   card: Card | null;
   status: DetailStatus;
+  /**
+   * Which transcript `messages` and `before` come from, as a name the server
+   * gives it (not its path); `null` when there is none. A pane keeps its card
+   * when it starts a new session (`/clear`), but its transcript is new, and
+   * an offset in one means nothing in the other.
+   */
+  conversation: string | null;
   /** Oldest first. */
   messages: DetailMessage[];
   /** Pass to the earlier-page read for the messages before these; `null` at the start. */
@@ -103,10 +110,16 @@ export interface CardDetail {
 
 /** A page of earlier messages. */
 export interface EarlierPage {
+  /** The transcript it was read from; another than the one asked for means the page is empty. */
+  conversation: string | null;
   messages: DetailMessage[];
   before: number | null;
   notes: string[];
 }
+
+/** Said when the pane's conversation is a new one, and the old one leaves the view. */
+export const NEW_CONVERSATION =
+  'This pane started a new conversation (with /clear, or a new session). The one before it is no longer shown here.';
 
 /** The path of a card's detail page. */
 export function detailPath(key: string): string {
@@ -156,4 +169,41 @@ export function withNewest(shown: readonly DetailMessage[], newest: readonly Det
 export function withEarlier(shown: readonly DetailMessage[], earlier: readonly DetailMessage[]): DetailMessage[] {
   const have = new Set(shown.map((m) => m.id));
   return [...earlier.filter((m) => !have.has(m.id)), ...shown];
+}
+
+/**
+ * The page's detail after a new read of the newest page. In the same
+ * transcript, the messages loaded before stay, and so does the older cursor
+ * once an earlier page was loaded (`hasEarlier`). In another transcript
+ * nothing of the old one is kept: its offsets and its cursor mean nothing
+ * there.
+ */
+export function afterNewest(
+  was: CardDetail,
+  next: CardDetail,
+  hasEarlier: boolean,
+): { detail: CardDetail; hasEarlier: boolean } {
+  if (next.conversation !== was.conversation) {
+    const said = was.conversation !== null && was.messages.length > 0 && next.conversation !== null;
+    return { detail: said ? { ...next, notes: [NEW_CONVERSATION, ...next.notes] } : next, hasEarlier: false };
+  }
+  return {
+    detail: { ...next, messages: withNewest(was.messages, next.messages), before: hasEarlier ? was.before : next.before },
+    hasEarlier,
+  };
+}
+
+/**
+ * The page's detail after an earlier page arrived, or `null` when the page
+ * is not for the transcript shown now (it changed while the page was read):
+ * the caller drops it and reads the newest page again.
+ */
+export function afterEarlier(now: CardDetail, asked: string | null, page: EarlierPage): CardDetail | null {
+  if (page.conversation !== asked || now.conversation !== asked) return null;
+  return {
+    ...now,
+    messages: withEarlier(now.messages, page.messages),
+    before: page.before,
+    notes: [...now.notes, ...page.notes.filter((n) => !now.notes.includes(n))],
+  };
 }

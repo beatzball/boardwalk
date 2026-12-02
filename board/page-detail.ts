@@ -56,6 +56,7 @@ export function failedDetail(key: string, text: string): CardDetail {
     at: Date.now(),
     card: null,
     status: 'unknown',
+    conversation: null,
     messages: [],
     before: null,
     notes: [],
