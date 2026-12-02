@@ -91,6 +91,21 @@ describe('graph relationships', () => {
     }
   });
 
+  it('ends a turn at asking and describes the question in graph activity', async () => {
+    const f = await fleet();
+    try {
+      f.stream.onLine(f.event());
+      await vi.waitFor(() => expect(f.source.snapshot(viewer).edges).toMatchObject([{ returnedAt: null }]));
+      const asks = f.event({ from: 'working', to: 'asking', reason: 'peck' });
+      f.stream.onLine(asks);
+      const graph = f.source.snapshot(viewer);
+      expect(graph.edges[0]?.returnedAt).toBe(asks.ts * 1000);
+      expect(graph.activity).toContainEqual(expect.objectContaining({ text: 'asked a question', detail: null }));
+    } finally {
+      f.source.stop();
+    }
+  });
+
   it('keeps an unmatched sender as a label on a receiver', async () => {
     const f = await fleet('outside-job');
     try {

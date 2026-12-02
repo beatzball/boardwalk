@@ -37,6 +37,9 @@ the conventions the code will follow.
   line "Reply `defaults` to take every recommendation, or answer only the
   ones you want to change.", is now in WAITING, not DONE. Its card shows the
   peck's first question (#73).
+- The board and fleet graph show agents with roost's `asking` badge as
+  waiting. With older roost versions the board still checks the reply for
+  a question (#80).
 - **The extension now asks for access to your agents.** Its manifest declares
   `"needs": ["fleet"]`, because the board reads every pane. That is more
   authority than before, when it asked for none: `roost ext update` shows the

@@ -23,8 +23,8 @@ const TRANSCRIPTS = fileURLToPath(new URL('../fixtures/transcripts/', import.met
  * The cards of the recorded document, as the fleet reader gives them, with no
  * pane options and no process check (`agentsAlive` is `null`).
  */
-export function recordedPanes(): FleetPane[] {
-  const doc = parseStatus(readFileSync(join(ROOST, 'status-fleet.json'), 'utf8'));
+export function recordedPanes(fixture = 'status-fleet.json'): FleetPane[] {
+  const doc = parseStatus(readFileSync(join(ROOST, fixture), 'utf8'));
   if (!doc.ok) throw new Error(doc.why);
   return doc.panes.map(({ statusBackground, ...p }) => ({ ...p, background: statusBackground, agentsAlive: null, options: null }));
 }
@@ -47,13 +47,13 @@ export function facts(pane: Partial<FleetPane> = {}, fields: Partial<PaneFacts> 
 }
 
 /** The recorded event lines, parsed. */
-export function recordedEvents(): RoostEvent[] {
-  return readFileSync(join(ROOST, 'events.ndjson'), 'utf8')
+export function recordedEvents(fixture = 'events.ndjson'): RoostEvent[] {
+  return readFileSync(join(ROOST, fixture), 'utf8')
     .split('\n')
     .filter((l) => l.trim())
     .map((l) => {
       const e = parseEvent(l);
-      if (!e) throw new Error(`events.ndjson has a line the reader cannot read: ${l}`);
+      if (!e) throw new Error(`${fixture} has a line the reader cannot read: ${l}`);
       return e;
     });
 }
@@ -82,6 +82,7 @@ export function snapshot(panes: FleetPane[], fields: Partial<FleetSnapshot> = {}
     at: 1_796_183_001_000,
     ok: true,
     running: true,
+    supportsAsking: null,
     panesAt: 1_796_183_000_000,
     panes,
     ids: Object.fromEntries(panes.map((p) => [p.id, p.roostId])),

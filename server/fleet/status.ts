@@ -22,7 +22,7 @@ export type StatusDoc =
   | { ok: true; running: boolean; panes: StatusPane[]; skipped: number }
   | { ok: false; why: string };
 
-const KNOWN: ReadonlySet<string> = new Set<KnownState>(['working', 'blocked', 'done', 'idle', 'error']);
+const KNOWN: ReadonlySet<string> = new Set<KnownState>(['working', 'blocked', 'asking', 'done', 'idle', 'error']);
 
 /** True for a state the board knows (spec section 7). Any other value is unknown, never an error. */
 export function isKnownState(state: string | null | undefined): state is KnownState {

@@ -291,6 +291,21 @@ describe("roost's recorded reply, for a harness whose transcript the board does 
     expect(s.snapshot({ session: null }).cards[0]!.reply?.text).toBe('Merged the fix.');
   });
 
+  it('reads the recorded question for an asking pane whose transcript the board does not read', async () => {
+    const pane = recordedPane('%3', { state: 'asking', harness: 'opencode', transcript: null });
+    reader.answers = [snapshot([pane], { supportsAsking: true })];
+    reader.reply = () => ({ ok: true, reply: reply({ state: 'asking', text: 'Which port should it use?' }) });
+    const s = started();
+    await s.ready();
+    expect(reader.replyReads).toEqual([{ pane: 'p-ya1-z1f-w', turn: null }]);
+    expect(s.snapshot({ session: null }).cards[0]).toMatchObject({
+      column: 'waiting',
+      chip: 'waiting',
+      reason: 'Which port should it use?',
+      reply: { text: 'Which port should it use?' },
+    });
+  });
+
   it('falls back to the newest reply when that turn is not recorded yet', async () => {
     reader.answers = [opencodeDone()];
     reader.log = { ok: true, lines: [event({ pane: '%3', to: 'done', turn: 3 })], cursor: 'c', skipped: 0, warnings: [] };

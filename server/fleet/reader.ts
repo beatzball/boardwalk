@@ -17,6 +17,8 @@
  *
  * Nothing here throws. Every failure is a warning on the snapshot.
  */
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { readEventLog as readEventLogOf, followEvents as followEventsOf, type Follow, type FollowOptions, type PaneLessFanout } from './events.js';
 import { backgroundOf, optionsFormat, parseOptions } from './options.js';
 import { findOnPath, outsideOf, parseAgents } from './outside.js';
@@ -62,6 +64,7 @@ export interface FleetReader {
 interface StatusGood {
   at: number;
   running: boolean;
+  supportsAsking: boolean | null;
   panes: FleetPane[];
   ids: Record<string, string | null>;
   sessionIds: string[];
@@ -89,7 +92,7 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
     if (!found.ok) {
       // Nothing to read, so nothing is listed: not even outside sessions,
       // which would all look outside roost when roost cannot be asked.
-      lastStatus = { at: startedAt, running: false, panes: [], ids: {}, sessionIds: [] };
+      lastStatus = { at: startedAt, running: false, supportsAsking: null, panes: [], ids: {}, sessionIds: [] };
       return snapshot(startedAt, true, [found.warning], []);
     }
     const target = found.target;
@@ -100,10 +103,13 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
     // `ps` runs beside the status read too, once per read and never per
     // pane: about 0.1 s for 1,600 processes, inside the status read's 0.7 to
     // 1.2 s (docs/findings.md, "Row 2 on the live fleet").
-    const [status, options, ps] = await Promise.all([
+    // The badge schema is unchanged. Read the same VERSION file as
+    // `roost --version` so a native `done` can override the question test.
+    const [status, options, ps, version] = await Promise.all([
       runChild(target.roost, ['status', '--json'], { env: target.env, timeoutMs: timeouts.status }),
       runChild('tmux', [target.flag, target.socket, 'list-panes', '-a', '-F', fmt.format], { env: target.env, timeoutMs: timeouts.options }),
       processCheck ? runChild('ps', PS_ARGS, { env: target.env, timeoutMs: timeouts.ps }) : null,
+      readFile(join(dirname(target.roost), '..', 'VERSION'), 'utf8').catch(() => null),
     ]);
     const warnings: FleetWarning[] = [];
     let table: ProcessTable | null = null;
@@ -124,7 +130,7 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
         warnings.push({ code: 'read-failed', text: doc.why });
       } else if (!doc.running) {
         ok = true;
-        lastStatus = { at: startedAt, running: false, panes: [], ids: {}, sessionIds: [] };
+        lastStatus = { at: startedAt, running: false, supportsAsking: null, panes: [], ids: {}, sessionIds: [] };
         lastOptions = new Map();
         warnings.push({ code: 'roost-down', text: 'roost is not running' });
       } else {
@@ -139,6 +145,7 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
         lastStatus = {
           at: startedAt,
           running: true,
+          supportsAsking: version === null ? lastStatus?.supportsAsking ?? null : versionSupportsAsking(version),
           panes: doc.panes.map((p) => toFleetPane(p, byId(p), table)).filter(isCardPane).sort(layoutOrder),
           ids: Object.fromEntries(doc.panes.map((p) => [p.id, p.roostId])),
           sessionIds: doc.panes.map((p) => p.sessionId).filter((s): s is string => s !== null),
@@ -184,6 +191,7 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
       at: now(),
       ok,
       running: lastStatus?.running ?? false,
+      supportsAsking: lastStatus?.supportsAsking ?? null,
       panesAt: lastStatus?.at ?? null,
       panes: lastStatus?.panes ?? [],
       ids: lastStatus?.ids ?? {},
@@ -272,6 +280,12 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
       );
     },
   };
+}
+
+function versionSupportsAsking(version: string): boolean | null {
+  const match = /^(\d+)\.(\d+)\.\d+(?:[-+][\w.+-]+)?$/.exec(version.trim());
+  if (match === null) return null;
+  return Number(match[1]) > 0 || Number(match[2]) >= 19;
 }
 
 function toFleetPane(p: StatusPane, options: PaneOptions | null, table: ProcessTable | null): FleetPane {

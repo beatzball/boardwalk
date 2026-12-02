@@ -30,7 +30,7 @@
  */
 
 /** The states the board knows (spec section 7). Any other value is unknown, not an error. */
-export type KnownState = 'working' | 'blocked' | 'done' | 'idle' | 'error';
+export type KnownState = 'working' | 'blocked' | 'asking' | 'done' | 'idle' | 'error';
 
 /**
  * A warning on a result (spec section 10). The page shows `text` for a code
@@ -181,6 +181,8 @@ export interface FleetSnapshot {
   ok: boolean;
   /** roost said a server is running. `false` when it said none is, or could not be asked. */
   running: boolean;
+  /** Whether this roost version reports questions as a pane state. Null when the version is unknown. */
+  supportsAsking: boolean | null;
   /** Epoch milliseconds of the read `panes` came from; `null` before any good read. */
   panesAt: number | null;
   /** The panes that are cards, in roost's layout order: session name, window, pane. */
@@ -208,7 +210,7 @@ export interface RoostEvent {
   from: string | null;
   to: string | null;
   turn: number | null;
-  /** What a dialog asks, why a pane is in error, or how it closed (roost 0.18.0). */
+  /** The dialog text, error reason, asking rule (question, peck or ask), or how the pane closed. */
   reason: string;
   cursor: string;
 }
