@@ -412,3 +412,13 @@ M4 Max, macOS 26.3, against throwaway roost servers with fake agents
   (`claude`), and each of their windows had another name. A card called
   "claude" says nothing, so a name that is only a harness's counts as none,
   and the window's name is next (card spec, section 5).
+
+## Fleet graph sender records (issue #82)
+
+Checked 2026-12-02 on roost 0.16.0 and tmux 3.4 with two throwaway agents.
+A numbered `roost send --from` writes the `.sent_by` field before the receiver
+finishes. At that point `roost read --json --turn N` cannot return the turn
+because there is no reply file yet. The graph reads the sender field from
+the boot-scoped record in that gap. The live browser test holds the
+receiver in WORKING until the link appears, then finishes the turn and
+checks the return pulse.

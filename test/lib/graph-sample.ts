@@ -1,24 +1,18 @@
-export const stateLabels = {
-  working: 'Working',
-  'needs-you': 'Needs you',
-  done: 'Done',
-  idle: 'Idle',
-} as const;
+import type { Chip } from '../../board/card.js';
+import type { GraphSnapshot } from '../../graph/data.js';
 
-export type State = keyof typeof stateLabels;
-
-type SampleNode = readonly [id: string, name: string, state: State, showLabel?: true];
+type SampleNode = readonly [id: string, name: string, state: Chip];
 
 interface SampleSession {
   name: string;
   nodes: readonly SampleNode[];
 }
 
-export const sessions: readonly SampleSession[] = [
+const sessions: readonly SampleSession[] = [
   {
     name: 'Control',
     nodes: [
-      ['coordinator', 'Coordinator', 'working', true],
+      ['coordinator', 'Coordinator', 'working'],
       ['triage', 'Triage', 'working'],
       ['scheduler', 'Scheduler', 'working'],
       ['intake', 'Intake', 'idle'],
@@ -37,7 +31,7 @@ export const sessions: readonly SampleSession[] = [
   {
     name: 'Build',
     nodes: [
-      ['compiler', 'Compiler', 'working', true],
+      ['compiler', 'Compiler', 'working'],
       ['package', 'Package', 'done'],
       ['bundler', 'Bundler', 'working'],
       ['cache', 'Cache', 'idle'],
@@ -56,7 +50,7 @@ export const sessions: readonly SampleSession[] = [
   {
     name: 'Verify',
     nodes: [
-      ['checks', 'Checks', 'done', true],
+      ['checks', 'Checks', 'done'],
       ['unit', 'Unit', 'done'],
       ['integration', 'Integration', 'working'],
       ['fixtures', 'Fixtures', 'idle'],
@@ -75,7 +69,7 @@ export const sessions: readonly SampleSession[] = [
   {
     name: 'Release',
     nodes: [
-      ['gate', 'Release gate', 'needs-you', true],
+      ['gate', 'Release gate', 'needs-you'],
       ['manifest', 'Manifest', 'done'],
       ['signing', 'Signing', 'idle'],
       ['artifacts', 'Artifacts', 'working'],
@@ -94,10 +88,10 @@ export const sessions: readonly SampleSession[] = [
   {
     name: 'Research',
     nodes: [
-      ['survey', 'Survey lead', 'working', true],
-      ['latency', 'Latency', 'working', true],
-      ['compatibility', 'Compatibility', 'done', true],
-      ['memory', 'Memory', 'working', true],
+      ['survey', 'Survey lead', 'working'],
+      ['latency', 'Latency', 'working'],
+      ['compatibility', 'Compatibility', 'done'],
+      ['memory', 'Memory', 'working'],
       ['replay', 'Replay', 'idle'],
       ['sampling', 'Sampling', 'done'],
       ['trace', 'Trace', 'idle'],
@@ -112,13 +106,7 @@ export const sessions: readonly SampleSession[] = [
   },
 ];
 
-export const nodes = new Map(sessions.flatMap(({ name: session, nodes }) =>
-  nodes.map(([id, name, state, showLabel]) => [id, { id, name, state, session, showLabel }] as const),
-));
-
-export const defaultNode = 'gate';
-
-export interface Edge {
+interface Edge {
   from: string;
   to: string;
   kind: 'send' | 'fanout';
@@ -126,7 +114,7 @@ export interface Edge {
   reply?: true;
 }
 
-export const edges: readonly Edge[] = [
+const edges: readonly Edge[] = [
   { from: 'coordinator', to: 'compiler', kind: 'send', delay: 0 },
   { from: 'coordinator', to: 'checks', kind: 'send', delay: 0.8, reply: true },
   { from: 'coordinator', to: 'gate', kind: 'send', delay: 2.4 },
@@ -149,9 +137,31 @@ export const edges: readonly Edge[] = [
   ] as const).map(([from, to]): Edge => ({ from, to, kind: 'send' })),
 ];
 
-export const activity = [
-  { time: '09:42:08', node: 'gate', action: 'needs you', kind: 'attention', detail: 'Waiting for release approval' },
-  { time: '09:42:02', node: 'checks', action: 'replied', kind: 'reply', detail: 'Returned to Coordinator' },
-  { time: '09:41:56', node: 'survey', action: 'started a fan-out', kind: 'fanout', detail: 'Latency, Compatibility, Memory' },
-  { time: '09:41:48', node: 'gate', action: 'received a prompt', kind: 'send', detail: 'Sent by Coordinator' },
+const activity = [
+  { node: 'gate', action: 'needs you', detail: 'Waiting for release approval' },
+  { node: 'checks', action: 'replied', detail: 'Returned to Coordinator' },
+  { node: 'survey', action: 'started a fan-out', detail: 'Latency, Compatibility, Memory' },
+  { node: 'gate', action: 'received a prompt', detail: 'Sent by Coordinator' },
 ] as const;
+
+
+/** The Stage 1b sample is available to browser tests and review captures. */
+export function sampleGraph(at: number): GraphSnapshot {
+  return {
+    v: 1, at, warnings: [],
+    nodes: sessions.flatMap(({ name: session, nodes }) =>
+      nodes.map(([key, name, chip]) => ({
+        key, name, chip, session,
+        reason: key === 'gate' ? 'Waiting for the owner to approve the release.' : null,
+      })),
+    ),
+    edges: edges.map(({ from, to, kind, delay, reply }) => ({
+      id: `${from}:${to}`, from, to, kind, label: from,
+      sentAt: delay === undefined ? at - 10 * 60_000 : at - 250 - 450 * delay,
+      returnedAt: reply ? at - 150 : null,
+    })),
+    activity: activity.map(({ node, action, detail }, i) => ({
+      id: `sample:${i}`, node, at: at - i * 8_000, text: action, detail,
+    })),
+  };
+}

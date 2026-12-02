@@ -97,16 +97,6 @@ export const graphStyles = css`
     font-size: 13px;
   }
 
-  .sample-label {
-    padding: 2px 7px;
-    border: 1px solid var(--bw-line);
-    border-radius: 4px;
-    background: var(--bw-surface);
-    color: var(--bw-muted);
-    font: 10px/1.5 var(--bw-mono);
-    white-space: nowrap;
-  }
-
   .status-counts {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -178,11 +168,12 @@ export const graphStyles = css`
   .map-phone { display: none; }
 
   .session-gradient stop { stop-color: var(--bw-working); }
-  .session-gradient[data-session="Verify"] stop { stop-color: var(--bw-done); }
-  .session-gradient[data-session="Release"] stop { stop-color: var(--bw-needs-you); }
-  .session-gradient[data-session="Research"] stop { stop-color: var(--bw-waiting); }
+  .session-gradient.shade-2 stop { stop-color: var(--bw-done); }
+  .session-gradient.shade-3 stop { stop-color: var(--bw-needs-you); }
+  .session-gradient.shade-4 stop { stop-color: var(--bw-waiting); }
   .working-gradient stop { stop-color: var(--bw-working); }
-  .attention-gradient stop { stop-color: var(--bw-lit-needs-you); }
+  .needs-you-gradient stop { stop-color: var(--bw-lit-needs-you); }
+  .failed-gradient stop { stop-color: var(--bw-lit-failed); }
 
   .session-label {
     fill: var(--bw-muted);
@@ -197,18 +188,15 @@ export const graphStyles = css`
 
   .edge { --edge-color: var(--bw-working); --track-color: var(--map-edge); }
   .edge.fanout { --edge-color: var(--map-fanout); --track-color: var(--map-fanout); }
-  .edge.older { --track-color: var(--bw-muted); }
   .edge.related { --track-color: var(--edge-color); }
   .track, .wake {
     fill: none;
     stroke-linecap: round;
     vector-effect: non-scaling-stroke;
   }
-  .track { stroke: var(--track-color); stroke-width: 1.5; opacity: .5; }
+  .track { stroke: var(--track-color); stroke-width: 1.5; opacity: calc(.12 + .52 * var(--freshness)); }
   .fanout .track { stroke-dasharray: 3 5; }
-  .older .track { opacity: .27; stroke-width: 1; }
-  .related .track { opacity: .84; }
-  .older.related .track { opacity: .55; }
+  .related .track { opacity: calc(.15 + .69 * var(--freshness)); }
   .wake {
     stroke: var(--edge-color);
     stroke-width: 2.6;
@@ -222,23 +210,24 @@ export const graphStyles = css`
     stroke-width: 2;
   }
 
-  .working { --node-color: var(--bw-working); --node-on: var(--bw-working-on); }
-  .needs-you { --node-color: var(--bw-needs-you); --node-on: var(--bw-needs-you-on); }
+  .node, .idle { --node-color: var(--bw-quiet); }
+  .working, .background { --node-color: var(--bw-working); --node-on: var(--bw-working-on); }
+  .needs-you { --node-color: var(--bw-needs-you); --node-lit: var(--bw-lit-needs-you); --node-on: var(--bw-lit-needs-you-ink); }
+  .failed { --node-color: var(--bw-failed); --node-lit: var(--bw-lit-failed); --node-on: var(--bw-lit-failed-ink); }
   .done { --node-color: var(--bw-done); }
-  .idle { --node-color: var(--bw-quiet); }
+  .waiting { --node-color: var(--bw-waiting); }
 
   .node { cursor: pointer; outline: none; }
   .node * { pointer-events: none; }
   .node .target { fill: transparent; pointer-events: all; }
   .dot { fill: var(--node-color); }
   .core { fill: var(--node-on); }
-  .working .dot { stroke: var(--node-on); stroke-width: 1.5; }
-  .needs-you .dot { fill: var(--bw-lit-needs-you); stroke: var(--node-color); stroke-width: 2.5; }
-  .needs-you .core { fill: var(--bw-lit-needs-you-ink); }
+  :is(.working, .background) .dot { stroke: var(--node-on); stroke-width: 1.5; }
+  :is(.needs-you, .failed) .dot { fill: var(--node-lit); stroke: var(--node-color); stroke-width: 2.5; }
   .done .dot { opacity: .68; }
-  .idle .dot { fill: var(--map-paper); stroke: var(--node-color); stroke-width: 1.6; opacity: .7; }
+  :is(.idle, .unknown, .outside, .interrupted) .dot { fill: var(--map-paper); stroke: var(--node-color); stroke-width: 1.6; opacity: .7; }
   .attention-ring { fill: none; stroke: var(--node-color); opacity: .52; stroke-width: 1.3; }
-  .working .glow { animation: breathe 3.8s ease-in-out infinite alternate; }
+  :is(.working, .background) .glow { animation: breathe 3.8s ease-in-out infinite alternate; }
   @keyframes breathe {
     from { opacity: .65; }
     to { opacity: 1; }
@@ -259,13 +248,13 @@ export const graphStyles = css`
   }
   .node-label.secondary { display: none; }
   .node:is(:hover, :focus-visible) .node-label.secondary { display: block; }
-  .needs-you .node-label { fill: var(--node-color); }
+  :is(.needs-you, .failed) .node-label { fill: var(--node-color); }
 
   .paused .pulse, .paused .wake { display: none; }
   .paused .glow { animation-play-state: paused; }
   @media (prefers-reduced-motion: reduce) {
     .pulse, .wake, .motion { display: none; }
-    .working .glow { animation: none; }
+    :is(.working, .background) .glow { animation: none; }
   }
 
   .map-footer { min-height: 48px; color: var(--bw-muted); font-size: 11px; }
@@ -290,12 +279,30 @@ export const graphStyles = css`
   .attention-note {
     margin-top: 14px;
     padding: 8px 10px;
-    border-left: 2px solid var(--bw-needs-you);
+    border-left: 2px solid var(--chip);
     border-radius: 0 4px 4px 0;
-    background: var(--bw-lit-needs-you);
-    color: var(--bw-lit-needs-you-ink);
+    background: var(--map-paper);
+    color: var(--bw-ink);
     font-size: 12px;
     line-height: 1.5;
+  }
+  .agent-link { display: inline-block; margin-top: 12px; color: var(--bw-focus); text-decoration: underline; font-size: var(--bw-text-s); }
+  .graph-warning {
+    margin: 0 0 12px;
+    padding: 8px 14px;
+    border-radius: var(--bw-radius-m);
+    background: var(--bw-warn-bg);
+    color: var(--bw-warn-ink);
+    font-size: var(--bw-text-s);
+    list-style: none;
+  }
+  .map-field { position: relative; }
+  .empty-map {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--bw-muted);
   }
   .connections { margin-top: 16px; border-top: 1px solid var(--bw-line); padding-top: 12px; }
   .connections h3 { display: flex; gap: 6px; align-items: center; font-size: 12px; }
@@ -316,12 +323,13 @@ export const graphStyles = css`
     padding: 7px 0 3px;
     font-size: 12px;
   }
+  .connections .external-sender { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   .connections button span { color: var(--bw-muted); }
   .connections button:hover strong, .activity button:hover strong { text-decoration: underline; }
 
   .activity { margin-top: 11px; }
   .activity li + li { border-top: 1px solid var(--bw-line); }
-  .activity button {
+  .activity button, .activity .event {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: 3px 9px;

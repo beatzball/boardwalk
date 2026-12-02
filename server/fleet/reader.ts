@@ -16,7 +16,7 @@
  *
  * Nothing here throws. Every failure is a warning on the snapshot.
  */
-import { readEventLog as readEventLogOf, followEvents as followEventsOf, type Follow, type FollowOptions } from './events.js';
+import { readEventLog as readEventLogOf, followEvents as followEventsOf, type Follow, type FollowOptions, type PaneLessFanout } from './events.js';
 import { backgroundOf, optionsFormat, parseOptions } from './options.js';
 import { findOnPath, outsideOf, parseAgents } from './outside.js';
 import { readReply as readReplyOf, type ReplyOptions } from './reply.js';
@@ -43,7 +43,7 @@ export interface FleetReader {
   /** What is in the fleet now. Never throws. */
   read(): Promise<FleetSnapshot>;
   /** The event log, once (spec section 9, step 1). */
-  readEventLog(since?: string | null): Promise<EventLog>;
+  readEventLog(since?: string | null, onFanout?: (event: PaneLessFanout) => void): Promise<EventLog>;
   /** The event log, followed (spec section 9, step 2). */
   followEvents(opts: FollowOptions): Follow;
   /** A pane's recorded reply (spec section 5). */
@@ -228,9 +228,9 @@ export function createFleetReader(config: FleetReaderOptions = {}): FleetReader 
       });
       return inFlight;
     },
-    readEventLog(since) {
+    readEventLog(since, onFanout) {
       return withTarget(
-        (t) => readEventLogOf(t, since, timeouts),
+        (t) => readEventLogOf(t, since, timeouts, onFanout),
         (w) => Promise.resolve({ ok: false as const, end: 'failed' as const, warnings: [w] }),
       );
     },

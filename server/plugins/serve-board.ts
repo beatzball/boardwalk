@@ -16,17 +16,28 @@
 import type { NitroApp } from 'nitropack/types';
 import { setBoardLoader } from '../../board/page-board.js';
 import { setDetailLoader } from '../../board/page-detail.js';
+import { setGraphLoader } from '../../graph/page-data.js';
 import { detailDeps } from '../board/detail-deps.js';
 import { readCardDetail } from '../board/detail.js';
 import { createFleetSource } from '../board/fleet-source.js';
 import { cardSource, MODEL, setCardSource } from '../board/source.js';
 import { sessionOf } from '../gate/gate.js';
+import { GraphSource, setGraphSource } from '../graph/source.js';
 
 export default function serveBoard(nitroApp: NitroApp) {
   const fleet = createFleetSource();
   setCardSource(fleet);
   fleet.start();
-  nitroApp.hooks.hook('close', () => fleet.stop());
+  const graph = new GraphSource(fleet, () => fleet.graphBoot());
+  setGraphSource(graph);
+  setGraphLoader(async (event) => {
+    await graph.ready();
+    return graph.snapshot({ session: sessionOf(event) ?? null });
+  });
+  nitroApp.hooks.hook('close', () => {
+    graph.stop();
+    fleet.stop();
+  });
 
   setBoardLoader(async (event) => {
     const source = cardSource();

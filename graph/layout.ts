@@ -1,30 +1,58 @@
-import { edges, nodes, sessions } from './sample.js';
+import { EDGE_LIFETIME_MS, type GraphEdge, type GraphNode } from './data.js';
 
 export interface Point { x: number; y: number }
+export type View = 'desktop' | 'phone';
 
-export const views = {
+const base = {
   desktop: { width: 960, height: 540, scale: 1 },
   phone: { width: 360, height: 464, scale: 0.62 },
 } as const;
 
-export type View = keyof typeof views;
-
-// These anchors give the sessions room to grow. Only their centres are
-// prescribed. The forces decide the positions of the individual agents.
-const anchors = {
+const fiveCentres = {
   desktop: [[477, 268], [200, 142], [748, 135], [219, 411], [749, 410]],
   phone: [[179, 229], [87, 81], [273, 81], [87, 380], [273, 380]],
 } as const;
 
-const nodeIndexes = new Map([...nodes.keys()].map((id, index) => [id, index]));
-export const groups = sessions.map(({ name, nodes }) => ({
-  name, members: nodes.map(([id]) => nodeIndexes.get(id)!),
-}));
-export const links = edges.map((edge) => ({
-  ...edge,
-  source: nodeIndexes.get(edge.from)!,
-  target: nodeIndexes.get(edge.to)!,
-}));
+function frameFor(view: View, count: number, largest: number) {
+  const frame = base[view];
+  const columns = view === 'phone' ? 2 : 3;
+  const height = Math.max(frame.height, Math.ceil(count / columns) * (view === 'phone' ? 165 : 230),
+    count === 1 && view === 'phone' ? Math.ceil(Math.sqrt(largest) * 45) : 0);
+  // On a large number of sessions, wrap the centres in rows. For five
+  // sessions a staggered arrangement gives the centre some open space.
+  const centres = count === 5 ? fiveCentres[view] : Array.from({ length: count }, (_, index) => {
+    const row = Math.floor(index / columns);
+    const rowCount = Math.min(count - row * columns, columns);
+    return [
+      frame.width * ((index % columns) + 0.5) / rowCount,
+      height * (row + 0.5) / Math.ceil(count / columns),
+    ] as const;
+  });
+  return { ...frame, height: count === 5 ? frame.height : height, centres };
+}
+
+export function makeScene(nodes: readonly GraphNode[], edges: readonly GraphEdge[]) {
+  const grouped = new Map<string, number[]>();
+  const indexes = new Map<string, number>();
+  nodes.forEach(({ key, session }, index) => {
+    indexes.set(key, index);
+    if (!grouped.has(session)) grouped.set(session, []);
+    grouped.get(session)!.push(index);
+  });
+  const groups = [...grouped].map(([name, members]) => ({ name, members }));
+  const largest = Math.max(0, ...groups.map(({ members }) => members.length));
+  const links = edges.flatMap(({ id, from, to }) => {
+    const source = from === null ? undefined : indexes.get(from);
+    const target = indexes.get(to);
+    return source === undefined || target === undefined || source === target ? [] : [{ id, source, target }];
+  });
+  return {
+    keys: nodes.map(({ key }) => key), groups, links,
+    frames: { desktop: frameFor('desktop', groups.length, largest), phone: frameFor('phone', groups.length, largest) },
+  };
+}
+
+export type Scene = ReturnType<typeof makeScene>;
 
 interface Particle extends Point {
   vx: number;
@@ -38,32 +66,34 @@ export class ForceLayout {
   readonly points: Particle[];
   private readonly springs: { source: Particle; target: Particle; length: number; strength: number }[];
 
-  constructor(private readonly view: View, initial?: readonly Point[]) {
-    const { scale } = views[view];
-    this.points = groups.flatMap(({ members }, group) => {
-      const [cx, cy] = anchors[view][group]!;
-      return members.map((index, member) => {
+  constructor(private readonly scene: Scene, private readonly view: View, initial?: ReadonlyMap<string, Point>) {
+    const { scale, centres } = scene.frames[view];
+    const points: Particle[] = [];
+    scene.groups.forEach(({ members }, group) => {
+      const [cx, cy] = centres[group]!;
+      members.forEach((index, member) => {
         // A deterministic spiral avoids coincident seeds and keeps server
         // rendering and hydration on the same geometry.
         const angle = member * 2.39996 + group;
         const radius = Math.sqrt(member) * 24 * scale;
-        const { x, y } = initial?.[index] ?? {
+        const { x, y } = initial?.get(scene.keys[index]!) ?? {
           x: cx + Math.cos(angle) * radius,
           y: cy + Math.sin(angle) * radius,
         };
-        return { x, y, vx: 0, vy: 0, fx: 0, fy: 0, group };
+        points[index] = { x, y, vx: 0, vy: 0, fx: 0, fy: 0, group };
       });
     });
-    this.springs = links.map(({ source, target, delay }) => {
+    this.points = points;
+    this.springs = scene.links.map(({ source, target }) => {
       const a = this.points[source]!;
       const b = this.points[target]!;
-      const [ax, ay] = anchors[view][a.group]!;
-      const [bx, by] = anchors[view][b.group]!;
+      const [ax, ay] = centres[a.group]!;
+      const [bx, by] = centres[b.group]!;
       const local = a.group === b.group;
       return {
         source: a, target: b,
         length: local ? 48 * scale : Math.hypot(bx - ax, by - ay) * 0.66,
-        strength: local ? 0.012 : delay === undefined ? 0.0015 : 0.0035,
+        strength: local ? 0.012 : 0.0035,
       };
     });
   }
@@ -73,7 +103,7 @@ export class ForceLayout {
     const a = this.points[source]!;
     const b = this.points[target]!;
     const distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-    const impulse = 1.7 * views[this.view].scale / distance;
+    const impulse = 1.7 * this.scene.frames[this.view].scale / distance;
     const x = (b.x - a.x) * impulse;
     const y = (b.y - a.y) * impulse;
     a.vx += x;
@@ -83,9 +113,9 @@ export class ForceLayout {
   }
 
   step(): void {
-    const { width, height, scale } = views[this.view];
+    const { width, height, scale, centres } = this.scene.frames[this.view];
     for (const point of this.points) {
-      const [x, y] = anchors[this.view][point.group]!;
+      const [x, y] = centres[point.group]!;
       point.fx = (x - point.x) * 0.018;
       point.fy = (y - point.y) * 0.018;
     }
@@ -133,13 +163,19 @@ export class ForceLayout {
   }
 }
 
-function equilibrium(view: View): readonly Point[] {
-  const layout = new ForceLayout(view);
-  for (let i = 0; i < 145; i++) layout.step();
-  return layout.points.map(({ x, y }) => ({ x, y }));
+export function equilibrium(scene: Scene, view: View): ReadonlyMap<string, Point> {
+  const layout = new ForceLayout(scene, view);
+  for (let i = 0; i < 105; i++) layout.step();
+  return new Map(layout.points.map(({ x, y }, index) => [scene.keys[index]!, { x, y }]));
 }
 
-export const initialPositions = { desktop: equilibrium('desktop'), phone: equilibrium('phone') };
+export function pointsOf(scene: Scene, positions: ReadonlyMap<string, Point>): Point[] {
+  return scene.keys.map((key) => positions.get(key)!);
+}
+
+export function freshness(edge: GraphEdge, at: number): number {
+  return Math.min(1, Math.max(0, 1 - (at - (edge.returnedAt ?? edge.sentAt)) / EDGE_LIFETIME_MS));
+}
 
 export function clusterHalo(points: readonly Point[], members: readonly number[], view: View) {
   let left = Infinity;
@@ -153,11 +189,11 @@ export function clusterHalo(points: readonly Point[], members: readonly number[]
     top = Math.min(top, y);
     bottom = Math.max(bottom, y);
   }
-  const pad = 47 * views[view].scale;
+  const pad = 47 * base[view].scale;
   return {
     x: (left + right) / 2,
     y: (top + bottom) / 2,
-    top: Math.max(16, top - 24 * views[view].scale),
+    top: Math.max(16, top - 24 * base[view].scale),
     rx: (right - left) * 0.56 + pad,
     ry: (bottom - top) * 0.62 + pad,
   };

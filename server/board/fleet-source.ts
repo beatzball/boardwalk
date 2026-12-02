@@ -148,6 +148,11 @@ export class FleetSource implements CardSource {
     this.readyPromise = new Promise((resolve) => (this.resolveReady = resolve));
   }
 
+  /** A numeric pane ID is meaningful to graph consumers only in this boot. */
+  graphBoot(): string | null {
+    return this.mode === 'live' && !this.building ? this.model.server : null;
+  }
+
   ready(): Promise<void> {
     return this.readyPromise;
   }

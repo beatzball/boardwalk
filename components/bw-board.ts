@@ -62,6 +62,11 @@ export class BwBoard extends LitElement {
         font-size: var(--bw-text-l);
         font-weight: var(--bw-semibold);
       }
+      .graph-link {
+        color: var(--bw-focus);
+        font-size: var(--bw-text-s);
+        font-weight: var(--bw-semibold);
+      }
       .live {
         align-self: center;
       }
@@ -126,6 +131,7 @@ export class BwBoard extends LitElement {
         <p class="summary">
           ${total === 1 ? '1 agent' : `${total} agents`}${needYou ? `, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you` : ''}
         </p>
+        <a class="graph-link" href="/graph">Fleet graph</a>
         <p class="live" data-state=${view.state}>${liveText(view)}</p>
       </header>
       ${view.state === 'dropped'

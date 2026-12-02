@@ -21,6 +21,7 @@
 //   working|idle|blocked|done|error
 //                                roost state STATE; fails unless roost says the
 //                                badge landed (`recorded` in its --json answer)
+//   send JSON                   send [target, from, prompt] inside this pane
 //   reply TEXT                   roost reply, TEXT on stdin. TEXT that starts
 //                                with `"` is a JSON string (for newlines)
 //   hook STATE FLAG FIXTURE [JSON]
@@ -106,6 +107,10 @@ const verbs = {
   blocked: () => setState('blocked'),
   done: () => setState('done'),
   error: () => setState('error'),
+  send(rest) {
+    const [target, from, prompt] = JSON.parse(rest);
+    sh(config.roost, ['send', '--from', from, target, prompt]);
+  },
   reply(rest) {
     sh(config.roost, ['reply'], text(rest));
   },
@@ -160,6 +165,18 @@ function step() {
       ack(ran, false, `${e.message ?? err}${e.stderr ? `\n${e.stderr}` : ''}`);
     }
   }
+}
+
+if (config.acceptPrompts) {
+  // The throwaway pane has a terminal. Only a submitted line can start
+  // this agent, so the send tests exercise the real roost delivery path.
+  process.stdin.setEncoding('utf8');
+  let input = '';
+  process.stdin.on('data', (chunk) => {
+    const submitted = (input + chunk).split(/[\r\n]/);
+    input = submitted.pop();
+    if (submitted.some((line) => line.replace(/\x1b\[20[01]~/g, '').trim())) setState('working');
+  });
 }
 
 setInterval(step, 25);

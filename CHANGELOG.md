@@ -12,9 +12,9 @@ so here.
 Nothing runs yet. The repository holds the plan and
 the conventions the code will follow.
 
-- Added a sample fleet graph at `/graph`. Agents drift into session clusters,
-  prompt and fan-out links light as signals pass, and the side panel shows
-  recent activity (#82).
+- The fleet graph at `/graph` groups live agents by tmux session, shows
+  prompt and fan-out links and recent activity, and opens each agent's
+  card detail. Sends and replies light their links as they happen (#82).
 
 - Every request to the board now passes one gate, static files included: a
   loopback peer, a loopback `Host`, the board's own `Origin` on a write, and a
