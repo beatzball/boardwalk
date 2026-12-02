@@ -12,6 +12,9 @@ so here.
 Nothing runs yet. The repository holds the plan and
 the conventions the code will follow.
 
+- Added a sample fleet graph at `/graph`. It groups agents by session and
+  shows prompts, fan-outs, and recent activity (#82).
+
 - Every request to the board now passes one gate, static files included: a
   loopback peer, a loopback `Host`, the board's own `Origin` on a write, and a
   browser session. A browser gets its session only from the one-time link the
