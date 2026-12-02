@@ -2,7 +2,8 @@ import { html, isServer, svg } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { definePageData } from '@beatzball/litro';
 import { LitroPage, pageReset } from '@beatzball/litro/runtime';
-import { PAGE_HEAD, stateStyles, tokens } from '../components/tokens.js';
+import { PAGE_HEAD, badgeStyles, harnessBadge, harnessMark, stateStyles, tokens } from '../components/tokens.js';
+import { harnessText } from '../board/display.js';
 import { graphStyles } from '../graph/styles.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { emptyGraph, stateLabels, type GraphNode, type GraphSnapshot } from '../graph/data.js';
@@ -37,9 +38,29 @@ function marker(state: GraphNode['chip'], view: View) {
   }
 }
 
+/**
+ * Where a node's harness badge sits (issue #89): on the top right edge of
+ * its marker, touching it, so on a crowded map each badge reads as its own
+ * node's. Markers differ in size, so the place does too. The badge shows
+ * when the node's name does: on a big map, a badge on every node covered
+ * the names that matter (the selected node's, one that needs you).
+ */
+function badgeAt(state: GraphNode['chip']): string {
+  switch (state) {
+    case 'background':
+    case 'working':
+      return 'translate(11 -10) scale(0.85)';
+    case 'failed':
+    case 'needs-you':
+      return 'translate(16 -15) scale(0.85)';
+    default:
+      return 'translate(8 -8) scale(0.85)';
+  }
+}
+
 @customElement('page-graph')
 export class GraphPage extends LitroPage {
-  static styles = [pageReset, tokens, stateStyles, graphStyles];
+  static styles = [pageReset, tokens, stateStyles, badgeStyles, graphStyles];
 
   @state() private selected: string | null = null;
   @state() private paused = false;
@@ -188,12 +209,13 @@ export class GraphPage extends LitroPage {
           const showLabel = graph.nodes.length <= 10 || node.key === selected || node.chip === 'needs-you' || node.chip === 'failed';
           return svg`
             <g class="node ${node.chip}" transform=${`translate(${x.toFixed(2)} ${y.toFixed(2)})`} role="button" tabindex="0"
-              aria-label=${`${node.name}, ${stateLabels[node.chip]}, ${node.session}`} aria-pressed=${node.key === selected}
+              aria-label=${`${node.name}, ${stateLabels[node.chip]}, ${node.session}, ${harnessText(node.harness ?? null)}`} aria-pressed=${node.key === selected}
               @click=${() => this.select(node.key)} @keydown=${(event: KeyboardEvent) => this.onNodeKey(event, node.key)}>
               <g transform=${`scale(${scale})`}>
                 <circle class="target" r="19"/>
                 <circle class="selection" r="19"/>
                 ${marker(node.chip, view)}
+                <g class="node-badge ${showLabel ? '' : 'secondary'}" transform=${badgeAt(node.chip)}>${harnessMark(node.harness ?? null)}</g>
                 <text class="node-label ${showLabel ? '' : 'secondary'}" text-anchor="middle" y="29">${label}</text>
               </g>
             </g>`;
@@ -208,6 +230,7 @@ export class GraphPage extends LitroPage {
       <section class="surface panel selection-panel" aria-labelledby="selected-heading">
         <p class="eyebrow">Selected agent</p>
         <div class="agent-heading">
+          ${harnessBadge(node.harness ?? null)}
           <h2 id="selected-heading">${node.name}</h2>
           <span class="chip" data-chip=${node.chip}>${stateLabels[node.chip]}</span>
         </div>

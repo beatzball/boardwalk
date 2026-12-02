@@ -526,6 +526,15 @@ describe('the detail page, rendered on the server', () => {
     expect(out).toContain('<a href="/?session=web&amp;group=session">Back to the board</a>');
   });
 
+  it("draws the harness's badge beside the title, named for a screen reader (#89)", async () => {
+    const out = await renderDetailPage(detail({ card: card({ key: 'p-abc-def-g', name: 'api', harness: 'codex' }) }));
+    expect(out).toMatch(/<span class="badge" data-harness="codex" role="img" aria-label="Codex" title="Codex">(<!--[^>]*-->)*Cx/);
+    // Beside the title, not in it: the title is the card's name alone.
+    expect(out).toMatch(/<h1 class="sensitive">(<!--[^>]*-->)*api(<!--[^>]*-->)*<\/h1>/);
+    const none = await renderDetailPage(detail({ card: null, status: 'unknown', notes: [UNKNOWN_CARD] }));
+    expect(none).not.toContain('class="badge"');
+  });
+
   it('offers the earlier messages when there are some', async () => {
     expect(await renderDetailPage(detail({ before: 12 }))).toContain('Show earlier messages');
     expect(await renderDetailPage(detail({ before: null }))).not.toContain('Show earlier messages');

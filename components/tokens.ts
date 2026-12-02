@@ -18,7 +18,8 @@
  * it is drawn on, and every focus ring 3:1, in both themes. The pairs are
  * checked in test/tokens.test.ts: add a new pair there when you add one here.
  */
-import { css } from 'lit';
+import { css, html, svg, type SVGTemplateResult, type TemplateResult } from 'lit';
+import { harnessText } from '../board/display.js';
 
 /**
  * The page's own background, outside every shadow root, in each theme. The
@@ -120,6 +121,22 @@ export const tokens = css`
     --bw-lit-failed-ink: #3a0808;
     --bw-lit-failed-muted: #6e1f1f;
 
+    /*
+     * Each harness's badge (issue #89): a colour of its own and the ink on
+     * it. The hues keep clear of the states' (amber, red, blue, violet,
+     * green), so a badge never reads as a state.
+     */
+    --bw-harness-claude: #0b6b66;
+    --bw-harness-claude-on: #ffffff;
+    --bw-harness-codex: #2b3442;
+    --bw-harness-codex-on: #ffffff;
+    --bw-harness-copilot: #9c2a6b;
+    --bw-harness-copilot-on: #ffffff;
+    --bw-harness-opencode: #556311;
+    --bw-harness-opencode-on: #ffffff;
+    --bw-harness-pi: #6b4e37;
+    --bw-harness-pi-on: #ffffff;
+
     color: var(--bw-ink);
     font-family: var(--bw-font);
     line-height: var(--bw-leading);
@@ -162,6 +179,17 @@ export const tokens = css`
       --bw-lit-failed: #f28b82;
       --bw-lit-failed-ink: #2a0505;
       --bw-lit-failed-muted: #561414;
+
+      --bw-harness-claude: #5cc9bf;
+      --bw-harness-claude-on: #04211f;
+      --bw-harness-codex: #d5dbe4;
+      --bw-harness-codex-on: #131822;
+      --bw-harness-copilot: #f2a0cf;
+      --bw-harness-copilot-on: #2e0a1d;
+      --bw-harness-opencode: #c2d46a;
+      --bw-harness-opencode-on: #1d2300;
+      --bw-harness-pi: #d8bca1;
+      --bw-harness-pi-on: #2a1b10;
     }
   }
 
@@ -308,5 +336,126 @@ export const noticeStyles = css`
     outline: 3px solid var(--bw-focus);
     outline-offset: 2px;
     border-radius: var(--bw-radius-s);
+  }
+`;
+
+/**
+ * The harness badges (issue #89): our own marks, not the harnesses' logos.
+ * Each is a monogram on its harness's colour. The letters differ as well as
+ * the colour, so the badges tell apart without colour too. A harness the
+ * board does not know gets the neutral badge.
+ *
+ * The fleet graph (#82) draws its nodes in SVG, so a node takes the SVG
+ * badge, `harnessMark`; its side panel takes the HTML one. Both read the
+ * same marks and colours.
+ */
+export const HARNESS_MARK: Readonly<Record<string, string>> = {
+  claude: 'CC',
+  codex: 'Cx',
+  copilot: 'Cp',
+  opencode: 'oc',
+  pi: 'pi',
+  unknown: '?',
+};
+
+/** The badge key for a card's harness: its own, or `unknown`. */
+export function badgeKey(harness: string | null): string {
+  return harness && harness !== 'unknown' && Object.hasOwn(HARNESS_MARK, harness) ? harness : 'unknown';
+}
+
+/**
+ * A harness's badge. A screen reader reads the harness's name, not the
+ * monogram, and a pointer gets the name as a tooltip. Put it beside a
+ * heading, not inside: inside, it would join the heading's name.
+ */
+export function harnessBadge(harness: string | null): TemplateResult {
+  const key = badgeKey(harness);
+  const name = harnessText(harness);
+  return html`<span class="badge" data-harness=${key} role="img" aria-label=${name} title=${name}>${HARNESS_MARK[key]}</span>`;
+}
+
+/**
+ * The SVG badge's tooltip, one fixed template per badge. Lit cannot put a
+ * value inside `<title>` (it reads it as raw text, as it does `<script>`):
+ * a value there broke the graph's drawing at the first node. So each title
+ * is written out, and test/tokens.test.ts checks each says what
+ * harnessText says. A harness the board does not know gets the neutral
+ * title; the graph node's own name still says which harness it is.
+ */
+export const MARK_TITLE: Readonly<Record<string, SVGTemplateResult>> = {
+  claude: svg`<title>Claude Code</title>`,
+  codex: svg`<title>Codex</title>`,
+  copilot: svg`<title>Copilot CLI</title>`,
+  opencode: svg`<title>opencode</title>`,
+  pi: svg`<title>pi</title>`,
+  unknown: svg`<title>unknown harness</title>`,
+};
+
+/**
+ * A harness's badge inside an SVG, 16 by 12 units, centred on the point it
+ * is placed at. The SVG element it sits in says the harness's name (a
+ * graph node's label does), so the badge itself is hidden from a screen
+ * reader; a pointer still gets the name as a tooltip.
+ */
+export function harnessMark(harness: string | null): SVGTemplateResult {
+  const key = badgeKey(harness);
+  return svg`<g class="badge-mark" data-harness=${key} aria-hidden="true">${MARK_TITLE[key]}<rect x="-8" y="-6" width="16" height="12" rx="3"></rect><text text-anchor="middle" dominant-baseline="central">${HARNESS_MARK[key]}</text></g>`;
+}
+
+/**
+ * The badge's look, HTML and SVG. `--badge` is the HTML badge's height;
+ * set it larger beside a larger heading. On a card it sits on the name's
+ * baseline.
+ */
+export const badgeStyles = css`
+  .badge {
+    --badge-fill: transparent;
+    --badge-on: var(--muted, var(--bw-muted));
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    box-sizing: border-box;
+    min-width: var(--badge, 1.375rem);
+    height: var(--badge, 1.375rem);
+    padding: 0 0.22em;
+    border-radius: var(--bw-radius-s);
+    background: var(--badge-fill);
+    color: var(--badge-on);
+    font-family: var(--bw-font);
+    font-size: calc(var(--badge, 1.375rem) * 0.5);
+    font-weight: var(--bw-heavy);
+    letter-spacing: -0.02em;
+    line-height: 1;
+    cursor: default;
+    user-select: none;
+  }
+  [data-harness='claude'] { --badge-fill: var(--bw-harness-claude); --badge-on: var(--bw-harness-claude-on); }
+  [data-harness='codex'] { --badge-fill: var(--bw-harness-codex); --badge-on: var(--bw-harness-codex-on); }
+  [data-harness='copilot'] { --badge-fill: var(--bw-harness-copilot); --badge-on: var(--bw-harness-copilot-on); }
+  [data-harness='opencode'] { --badge-fill: var(--bw-harness-opencode); --badge-on: var(--bw-harness-opencode-on); }
+  [data-harness='pi'] { --badge-fill: var(--bw-harness-pi); --badge-on: var(--bw-harness-pi-on); }
+  /* Neutral: no fill, a dashed edge, in the quiet ink of what it sits on. */
+  .badge[data-harness='unknown'] {
+    border: 1.5px dashed currentColor;
+  }
+
+  .badge-mark rect {
+    fill: var(--badge-fill);
+  }
+  .badge-mark text {
+    fill: var(--badge-on);
+    font-family: var(--bw-font);
+    font-size: 7.5px;
+    font-weight: var(--bw-heavy);
+    letter-spacing: -0.02em;
+  }
+  .badge-mark[data-harness='unknown'] rect {
+    fill: var(--bw-surface);
+    stroke: var(--bw-muted);
+    stroke-width: 1;
+    stroke-dasharray: 2 1.5;
+  }
+  .badge-mark[data-harness='unknown'] text {
+    fill: var(--bw-muted);
   }
 `;

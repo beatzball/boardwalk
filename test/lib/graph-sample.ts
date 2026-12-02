@@ -145,13 +145,17 @@ const activity = [
 ] as const;
 
 
+const SAMPLE_HARNESSES = ['claude', 'codex', 'claude', 'copilot', 'opencode', 'claude', 'pi', null] as const;
+
 /** The Stage 1b sample is available to browser tests and review captures. */
 export function sampleGraph(at: number): GraphSnapshot {
   return {
     v: 1, at, warnings: [],
     nodes: sessions.flatMap(({ name: session, nodes }) =>
-      nodes.map(([key, name, chip]) => ({
+      nodes.map(([key, name, chip], i) => ({
         key, name, chip, session,
+        // Every harness's badge shows somewhere (issue #89), and the unknown one.
+        harness: SAMPLE_HARNESSES[(key.length + i) % SAMPLE_HARNESSES.length]!,
         reason: key === 'gate' ? 'Waiting for the owner to approve the release.' : null,
       })),
     ),

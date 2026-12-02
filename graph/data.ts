@@ -21,6 +21,8 @@ export interface GraphNode {
   session: string;
   chip: Chip;
   reason: string | null;
+  /** The harness that runs the agent, for its badge (issue #89); null or absent when not known. */
+  harness?: string | null;
 }
 
 export interface GraphEdge {

@@ -79,6 +79,18 @@ describe('graph relationships', () => {
     }
   });
 
+  it("carries each card's harness on its node, for the node's badge (#89)", async () => {
+    const f = await fleet();
+    try {
+      expect(f.source.snapshot(viewer).nodes.map((n) => [n.name, n.harness])).toEqual([
+        ['sender', 'claude'],
+        ['receiver', 'claude'],
+      ]);
+    } finally {
+      f.source.stop();
+    }
+  });
+
   it('keeps an unmatched sender as a label on a receiver', async () => {
     const f = await fleet('outside-job');
     try {

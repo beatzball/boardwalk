@@ -98,7 +98,7 @@ export class GraphSource {
       v: 1, at: now,
       nodes: cards.map((card) => ({
         key: card.key, name: card.name, session: card.pane?.session ?? 'Outside roost',
-        chip: card.chip, reason: card.reason,
+        chip: card.chip, reason: card.reason, harness: card.harness,
       })),
       edges: [], activity: [], warnings,
     };

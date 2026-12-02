@@ -246,8 +246,8 @@ export const graphStyles = css`
     font-weight: var(--bw-bold);
     user-select: none;
   }
-  .node-label.secondary { display: none; }
-  .node:is(:hover, :focus-visible) .node-label.secondary { display: block; }
+  .node-label.secondary, .node-badge.secondary { display: none; }
+  .node:is(:hover, :focus-visible) :is(.node-label, .node-badge).secondary { display: block; }
   :is(.needs-you, .failed) .node-label { fill: var(--node-color); }
 
   .paused .pulse, .paused .wake { display: none; }
@@ -273,8 +273,8 @@ export const graphStyles = css`
     letter-spacing: 0.075em;
     text-transform: uppercase;
   }
-  .agent-heading { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-  .agent-heading h2 { font-size: 22px; line-height: 1.12; }
+  .agent-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; --badge: 1.5rem; }
+  .agent-heading h2 { flex: 1; font-size: 22px; line-height: 1.12; }
   .agent-session { margin-top: 6px; color: var(--bw-muted); font-size: 12px; }
   .attention-note {
     margin-top: 14px;

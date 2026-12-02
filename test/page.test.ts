@@ -268,6 +268,22 @@ describe('the board by tmux session, rendered on the server (issue #81)', () => 
   });
 });
 
+describe("each card's harness badge (#89)", () => {
+  it('sits beside the name, not in it, named for a screen reader and as a tooltip', async () => {
+    const cards = [
+      card({ key: 'a', name: 'claude-agent', harness: 'claude' }),
+      card({ key: 'b', name: 'codex-agent', harness: 'codex' }),
+      card({ key: 'c', name: 'odd-agent', harness: null }),
+    ];
+    const out = (await renderPage(board({ cards }))).replace(/<!--[^>]*-->/g, '');
+    expect(out).toContain('<span class="badge" data-harness="claude" role="img" aria-label="Claude Code" title="Claude Code">CC</span>');
+    expect(out).toContain('<span class="badge" data-harness="codex" role="img" aria-label="Codex" title="Codex">Cx</span>');
+    expect(out).toContain('<span class="badge" data-harness="unknown" role="img" aria-label="unknown harness" title="unknown harness">?</span>');
+    // No heading holds a badge, so each card's name is its name alone.
+    for (const h3 of out.match(/<h3[^>]*>[\s\S]*?<\/h3>/g) ?? []) expect(h3).not.toContain('badge');
+  });
+});
+
 describe('the board in the page data', () => {
   it('holds no < from a card, so a reply cannot end the script element early', () => {
     const evil = '<!--<script>x</script><!--';
