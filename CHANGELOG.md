@@ -18,3 +18,7 @@ the conventions the code will follow.
   server prints when it starts. Every response is `Cache-Control: no-store`,
   with a Content-Security-Policy that allows no inline script. Refusals and
   new sessions are written to an audit log in the board's store.
+- A transcript reader for Claude Code and Codex (#5): what a card shows
+  (name, directory, branch, last prompt and reply, context use, turn state,
+  the tool call it waits on, queued prompts, API errors), and the
+  conversation a page at a time. It reads only the end of a large file.
