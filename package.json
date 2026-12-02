@@ -14,7 +14,8 @@
     "build": "litro build",
     "preview": "NITRO_HOST=127.0.0.1 node dist/server/server/index.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && npm run typecheck && vitest run"
+    "test": "npm run build && npm run typecheck && vitest run",
+    "test:gate": "npm run build && scripts/gate-matrix-test"
   },
   "dependencies": {
     "@beatzball/litro": "^0.18.0",

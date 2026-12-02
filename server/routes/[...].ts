@@ -88,6 +88,10 @@ export default defineEventHandler(async (event) => {
   const handler = createPageHandler({
     route: matched,
     pageModule: pageModules[matched.filePath],
+    // The shell's scripts as files, not inline, so the CSP the gate sends
+    // (`script-src 'self'`, server/gate/gate.ts) can run them. litro dev
+    // keeps them inline whatever this says.
+    inlineScripts: false,
   });
   return handler(event);
 });

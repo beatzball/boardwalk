@@ -1,0 +1,241 @@
+/**
+ * The board's store: browser sessions, one-time links and the audit log.
+ *
+ * One `node:sqlite` file, `board.db`, under `ROOST_EXT_STATE` when roost
+ * starts the board, or under `data/` in a checkout (plan section 4.3). It holds
+ * only what nothing else records (AGENTS.md section 8). Deleting it loses no
+ * agent and no conversation: every browser needs a new link, and that is all.
+ *
+ * Secrets are stored as SHA-256 hashes. The cookie value and the link token
+ * are each 32 random bytes, so a hash cannot be turned back into either, and
+ * a copy of this file opens no session. The audit log holds no cookie value,
+ * no token and no request body.
+ *
+ * File modes are checked when the store opens: the directory 0700, the file
+ * 0600, both owned by the user running the board. roost creates
+ * ROOST_EXT_STATE with a plain `mkdir -p` (0755 under the usual umask), so a
+ * directory or file that is too open but ours is tightened, and said so on
+ * stderr; one that belongs to another user stops the board. This keeps other
+ * users on the machine out. It cannot keep out a process of the same user,
+ * which can read and write this file like any other: see gate.ts.
+ */
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, statSync, type Stats } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+/** How long a one-time link works after it is printed. */
+export const LINK_TTL_MS = 15 * 60 * 1000;
+
+/**
+ * A session nobody has used for this long is refused, and its cookie expires
+ * in the browser after the same time.
+ */
+export const SESSION_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** `last_seen_at` is written at most this often per session, not per request. */
+const TOUCH_EVERY_MS = 60 * 1000;
+
+/** The directory the store lives in. */
+export function stateDir(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
+  return env.ROOST_EXT_STATE ? resolve(env.ROOST_EXT_STATE) : resolve(cwd, 'data');
+}
+
+/** 32 random bytes, as text that is safe in a cookie and a URL. */
+export function newSecret(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function hashSecret(secret: string): string {
+  return createHash('sha256').update(secret).digest('hex');
+}
+
+export type AuditVerdict = 'refuse' | 'session' | 'link';
+
+export interface AuditRow {
+  verdict: AuditVerdict;
+  reason: string;
+  peer?: string;
+  host?: string;
+  method?: string;
+  /** The path only. The query string can hold a link token, so it never reaches the log. */
+  path?: string;
+  sessionId?: string;
+}
+
+export type SessionCheck = { ok: true; id: string } | { ok: false; reason: 'no-session' | 'unknown-session' | 'expired-session' };
+
+export type LinkCheck = { ok: true } | { ok: false; reason: 'link-unknown' | 'link-used' | 'link-expired' };
+
+/** Keeps a header value or a path from filling the audit log. */
+function clip(value: string | undefined, max = 256): string | null {
+  if (value === undefined) return null;
+  return value.length > max ? value.slice(0, max) : value;
+}
+
+/**
+ * Checks one path's owner and mode, tightening the mode when the path is
+ * ours. `want` is the mode the path must have; any group or other bit is too
+ * open.
+ */
+function checkPath(path: string, stats: Stats, want: number, what: string): void {
+  const uid = process.getuid?.();
+  if (uid !== undefined && stats.uid !== uid) {
+    throw new Error(
+      `boardwalk: the ${what} ${path} belongs to uid ${stats.uid}, not to the user running the board (${uid}). ` +
+        'Another user could read the board\'s sessions. Move it aside and start again.',
+    );
+  }
+  const mode = stats.mode & 0o777;
+  if (mode & 0o077) {
+    chmodSync(path, want);
+    const after = statSync(path).mode & 0o777;
+    if (after & 0o077) {
+      throw new Error(`boardwalk: the ${what} ${path} is mode ${after.toString(8)} and could not be set to ${want.toString(8)}.`);
+    }
+    console.error(`boardwalk: the ${what} ${path} was mode ${mode.toString(8)}; set it to ${want.toString(8)}.`);
+  }
+}
+
+export class Store {
+  private constructor(private readonly db: DatabaseSync) {}
+
+  /**
+   * Opens (or creates) `board.db` in `dir`, after checking both modes. Throws
+   * when either cannot be made safe, so the board does not start.
+   */
+  static open(dir: string): Store {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dirStats = statSync(dir);
+    if (!dirStats.isDirectory()) throw new Error(`boardwalk: the state directory ${dir} is not a directory.`);
+    checkPath(dir, dirStats, 0o700, 'state directory');
+
+    const file = join(dir, 'board.db');
+    try {
+      // Created here, before SQLite sees it, so it is born 0600. SQLite would
+      // create it under the umask, which usually means 0644. Its journal file
+      // takes the database file's mode.
+      closeSync(openSync(file, 'wx', 0o600));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    // lstat, not stat: a symlink in our own 0700 directory is not something
+    // the board made, and following it could open a file somewhere else.
+    const fileStats = lstatSync(file);
+    if (!fileStats.isFile()) throw new Error(`boardwalk: the store ${file} is not a regular file.`);
+    checkPath(file, fileStats, 0o600, 'store');
+
+    const db = new DatabaseSync(file);
+    db.exec(`
+      PRAGMA busy_timeout = 2000;
+      CREATE TABLE IF NOT EXISTS sessions (
+        id           TEXT PRIMARY KEY,
+        cookie_hash  TEXT NOT NULL UNIQUE,
+        created_at   INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS links (
+        token_hash TEXT PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at    INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS audit (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        at         INTEGER NOT NULL,
+        verdict    TEXT NOT NULL,
+        reason     TEXT NOT NULL,
+        peer       TEXT,
+        host       TEXT,
+        method     TEXT,
+        path       TEXT,
+        session_id TEXT
+      );
+    `);
+    return new Store(db);
+  }
+
+  /** A new one-time link token. Only its hash is kept; the caller prints the token. */
+  mintLink(now = Date.now()): { token: string; expiresAt: number } {
+    const token = newSecret();
+    const expiresAt = now + LINK_TTL_MS;
+    this.db
+      .prepare('INSERT INTO links (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
+      .run(hashSecret(token), now, expiresAt);
+    this.audit({ verdict: 'link', reason: 'link-printed' }, now);
+    return { token, expiresAt };
+  }
+
+  /**
+   * Uses a link token up. The UPDATE's own WHERE is the single-use check, so
+   * two requests racing with one token cannot both succeed.
+   */
+  redeemLink(token: string, now = Date.now()): LinkCheck {
+    const hash = hashSecret(token);
+    const used = this.db
+      .prepare('UPDATE links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
+      .run(now, hash, now);
+    if (used.changes === 1) return { ok: true };
+    const row = this.db.prepare('SELECT used_at FROM links WHERE token_hash = ?').get(hash) as
+      | { used_at: number | null }
+      | undefined;
+    if (!row) return { ok: false, reason: 'link-unknown' };
+    return { ok: false, reason: row.used_at === null ? 'link-expired' : 'link-used' };
+  }
+
+  /** A new browser session. Returns the cookie value, which is not kept. */
+  createSession(now = Date.now()): { id: string; cookie: string } {
+    const id = randomUUID();
+    const cookie = newSecret();
+    this.db
+      .prepare('INSERT INTO sessions (id, cookie_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)')
+      .run(id, hashSecret(cookie), now, now);
+    return { id, cookie };
+  }
+
+  /** The session one of the cookie values names, if any is live. */
+  findSession(cookies: string[], now = Date.now()): SessionCheck {
+    if (cookies.length === 0) return { ok: false, reason: 'no-session' };
+    let expired = false;
+    const lookup = this.db.prepare('SELECT id, last_seen_at FROM sessions WHERE cookie_hash = ?');
+    for (const cookie of cookies) {
+      const row = lookup.get(hashSecret(cookie)) as { id: string; last_seen_at: number } | undefined;
+      if (!row) continue;
+      if (now - row.last_seen_at > SESSION_IDLE_MS) {
+        expired = true;
+        continue;
+      }
+      if (now - row.last_seen_at > TOUCH_EVERY_MS) {
+        this.db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(now, row.id);
+      }
+      return { ok: true, id: row.id };
+    }
+    return { ok: false, reason: expired ? 'expired-session' : 'unknown-session' };
+  }
+
+  audit(row: AuditRow, now = Date.now()): void {
+    this.db
+      .prepare(
+        'INSERT INTO audit (at, verdict, reason, peer, host, method, path, session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        now,
+        row.verdict,
+        row.reason,
+        clip(row.peer),
+        clip(row.host),
+        clip(row.method, 16),
+        clip(row.path),
+        row.sessionId ?? null,
+      );
+  }
+
+  /** The audit log, oldest first. For tests and for a later audit view. */
+  auditRows(): Array<Record<string, unknown>> {
+    return this.db.prepare('SELECT * FROM audit ORDER BY id').all() as Array<Record<string, unknown>>;
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
