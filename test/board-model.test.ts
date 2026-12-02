@@ -132,6 +132,16 @@ describe('applying an event line (section 9)', () => {
     expect(only(model)).toMatchObject({ column: 'working', since: 1_796_183_071 });
   });
 
+  it('a second closed line for the same pane changes nothing: one died card, with its name (#78)', () => {
+    const model = modelOf('%1');
+    const closed = event({ pane: '%1', event: 'closed', from: 'working', to: null, ts: NOW / 1000 });
+    model.applyEvent(closed, NOW);
+    const once = model.cards(NOW);
+    expect(once).toHaveLength(1);
+    expect(model.applyEvent(closed, NOW + 1000)).toEqual({ unknownPane: false, newServer: false });
+    expect(model.cards(NOW + 1000)).toEqual(once);
+  });
+
   it('a status read that started before a closed line does not bring the pane back', () => {
     const model = modelOf('%1');
     model.applyEvent(event({ pane: '%1', event: 'closed', from: 'done', to: null }), NOW);

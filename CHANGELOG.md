@@ -29,6 +29,10 @@ the conventions the code will follow.
   error page. It only reads.
 - The question test now counts a reply that asks its question and then
   lists the answers, or adds a note in brackets (#28).
+- An agent that ends its turn on a peck, a round of questions closed by the
+  line "Reply `defaults` to take every recommendation, or answer only the
+  ones you want to change.", is now in WAITING, not DONE. Its card shows the
+  peck's first question (#73).
 - **The extension now asks for access to your agents.** Its manifest declares
   `"needs": ["fleet"]`, because the board reads every pane. That is more
   authority than before, when it asked for none: `roost ext update` shows the

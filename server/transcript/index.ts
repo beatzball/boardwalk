@@ -15,7 +15,7 @@ export { summariseCodex, codexThreadName } from './codex.js';
 export { readConversation, type ConversationOptions } from './conversation.js';
 export { claudeSubagents, type SubagentRecords } from './subagents.js';
 export { contextWindow } from './models.js';
-export { endsOnQuestion, questionLine } from './text.js';
+export { endsOnQuestion, PECK_CLOSING_LINE, questionLine } from './text.js';
 export type * from './types.js';
 
 /** True for a harness, as roost's `status --json` names it, whose transcript this module reads. */

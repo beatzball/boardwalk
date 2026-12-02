@@ -60,6 +60,15 @@ export class FleetModel {
   private died = new Map<string, Died>();
   /** When a `closed` line removed each pane, in epoch ms: an older status read must not bring it back. */
   private closedAt = new Map<string, number>();
+  /**
+   * Every pane a `closed` line has named, as `<boot key>:<%N>`. tmux never
+   * gives a `%N` to a second pane while its server runs, so a second
+   * `closed` line for one of these is the same pane again, not a new one.
+   * Without this, the second line found no live pane and made a second
+   * died card, with no name (seen once in CI on #78). It holds one short
+   * string per pane closed since the model was made.
+   */
+  private closedPanes = new Set<string>();
   private outside: OutsideSession[] = [];
   /** The tmux server's boot key, from the event lines. */
   server: string | null = null;
@@ -119,6 +128,7 @@ export class FleetModel {
     for (const e of lines) {
       const recent = nowMs - e.ts * 1000 < DIED_FOR_MS;
       if (e.event === 'closed') {
+        this.closedPanes.add(`${e.server}:${e.pane}`);
         if (recent && e.from !== null && DIED_FROM.has(e.from) && !(e.server === this.server && this.panes.has(e.pane))) {
           const key = `died:${e.server}:${e.pane}`;
           this.died.set(key, { card: diedCard(closedLineCard(key, e.pane, e.ts, e.turn), e.from, e.ts), at: e.ts });
@@ -141,6 +151,9 @@ export class FleetModel {
     this.server = e.server;
     const entry = this.panes.get(e.pane);
     if (e.event === 'closed') {
+      const closed = `${e.server}:${e.pane}`;
+      if (this.closedPanes.has(closed)) return { unknownPane: false, newServer: false };
+      this.closedPanes.add(closed);
       this.closedAt.set(e.pane, nowMs);
       if (entry) {
         this.panes.delete(e.pane);

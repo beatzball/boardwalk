@@ -41,6 +41,10 @@ the live feed carries.
   first local visit (plan section 5; built in #6).
 - **`sensitive`**: a CSS class on every element that shows chat text or a
   path. A later phase's blur switch blurs every element that has it.
+- **peck**: a round of questions an agent asks its owner at the end of a
+  turn, in the peck skill's format (airig 0.13.0, `skills/peck/SKILL.md`):
+  `**Q1 · <short title>**` and the rest, each with a recommendation, then a
+  fixed closing line (section 7).
 
 ## 1. Decisions
 
@@ -57,7 +61,7 @@ kept below each, for the record.
 | # | Question | Answer | Agreed |
 |---|---|---|---|
 | D1 | What is a card keyed on? | The stable pane ID (`roost_id`). The session id is a field of the card (section 4) | A, 2026-12-01 |
-| D2 | What does WAITING mean? | The turn is over and the reply ends on a question to you (section 7) | A, 2026-12-01; question test changed 2026-12-02 (#28) |
+| D2 | What does WAITING mean? | The turn is over and the reply ends on a question to you (section 7) | A, 2026-12-01; question test changed 2026-12-02 (#28), and a peck rule added 2026-12-02 (#73) |
 | D3 | Where does a card go when no source can tell its state? | IDLE, with a grey "unknown" chip, never the idle chip (section 7) | A, 2026-12-01 |
 | D4 | What does one line of the live feed carry? | One snapshot when the stream opens, then one line per changed card (section 10) | A, 2026-12-01 |
 | D5 | The 300 ms target | First paint from the server's model in 300 ms; a change on screen within 1 s of the agent's hook (section 9) | A, 2026-12-01 |
@@ -68,6 +72,14 @@ kept below each, for the record.
 question followed by its options, or by a note in brackets, did not count:
 #5 measured 16 caught and 47 near misses in 2069 finished turns. The test
 now skips a trailing list and a trailing note first (section 7).
+
+**D2's question test gained a second rule on 2026-12-02** (#73, part 1).
+A peck ends on its fixed closing line, which has no `?`, so an agent that
+waited on its owner's answers was in DONE. In the 250 newest Claude Code
+transcripts, 14 of 1954 finished turns end on that line, and the question
+mark rule found none of them (`docs/findings.md`, "Transcripts"). The peck
+rule (section 7) puts them in WAITING. Part 2 of #73 waits for roost: a pane
+state `asking` for the same case (section 11).
 
 **D6 was decided by the owner on 2026-12-02** (#64). Row 1 first put a
 pane that closed while it worked in ATTENTION. On a real fleet most of
@@ -309,8 +321,11 @@ Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
   cards of row 1 (D6). An empty group is not drawn.
 
 **The question test** (row 11; changed 2026-12-02 by the user's decision
-on #28). Take the card's end of last reply, from whichever source section 5
-gives it, so every harness can be WAITING. Then, in order:
+on #28, and a second rule added 2026-12-02 by #73). Take the card's end of
+last reply, from whichever source section 5 gives it, so every harness can
+be WAITING. The reply ends on a question when either rule finds a line.
+
+The question mark rule, in order:
 
 1. Drop blank lines at the end.
 2. While the last lines are list items (after any indent, `- `, `* `, or a
@@ -323,9 +338,27 @@ gives it, so every harness can be WAITING. Then, in order:
    That line is the question the card shows.
 
 A question inside the dropped note, or written as a list item, does not
-count. The test reads each line once from the end and uses no pattern that
-can backtrack, so no reply can stall the board. #5 measured it on real
-replies (`docs/findings.md`, "Transcripts").
+count.
+
+The peck rule (#73). The peck skill (airig 0.13.0, `skills/peck/SKILL.md`,
+"A round") tells an agent to close a round of questions with this line:
+
+> Reply `defaults` to take every recommendation, or answer only the ones you want to change.
+
+The reply ends on a question when the last line that is not blank is that
+line exactly, with only spaces around it and at most one `>` before it (the
+skill shows the line as a quote, and 2 of the 21 pecks measured over every
+transcript kept the quote). Any other wording does not count: the rule
+matches the skill's fixed line, not a pattern. The line the card shows is
+the peck's first question: the nearest line above the closing line that,
+after any indent, starts `**Q1` and then no digit, trimmed. When no line
+above it does (the questions came in an earlier message), the card shows
+the closing line, without the `>`.
+
+The test reads each line once from the end and uses no pattern that can
+backtrack, so no reply can stall the board. #5 measured the question mark
+rule on real replies, and #73 the peck rule (`docs/findings.md`,
+"Transcripts").
 
 ### The truth table
 
@@ -353,7 +386,7 @@ it cannot tell); the reply's question test; the age of `since`; unread.
 | 8 | `state` is `blocked`, `dialog.answered` is set | WORKING | working | "answered <action>; the tool is running" |
 | 9 | `state` is `working`, and the pane is held | WORKING | background | "N background tasks", or "background work" when there is no count |
 | 10 | `state` is `working` | WORKING | working | |
-| 11 | `state` is `done`, and the reply ends on a question | WAITING | waiting | the question line the test found |
+| 11 | `state` is `done`, and the reply ends on a question | WAITING | waiting | the question line the test found; for a peck, its first question |
 | 12 | `state` is `done`, and `since` is under 30 minutes old or the card is unread | DONE | done | review state (section 6) |
 | 13 | `state` is `done` | IDLE | idle | "done <age> ago" |
 | 14 | `state` is `idle` | IDLE | idle | |
@@ -484,7 +517,10 @@ updates it in place.
   fills it. A new dialog is never shown as answered.
 - `from` is `blocked` and `to` is not: the stored `dialog` is cleared.
 - `to` is not `working`: the stored held value is cleared.
-- `event` is `closed`: row 1, or the card is removed.
+- `event` is `closed`: row 1, or the card is removed. A second `closed`
+  line for a pane already closed (same boot key, same `%N`) changes nothing:
+  tmux gives no `%N` to a second pane while its server runs. Seen once in
+  CI (#78), where it made a second died card with no name.
 - A `status` read that started before an event line for a pane arrived does
   not overwrite that pane's `state` and `since`: the event is newer.
 
@@ -625,6 +661,12 @@ None blocks Phase 1. Each would let the board drop a fallback or a gap.
   pane's identity or badge.
 - roost#227 (opencode 2's question reads working), roost#152 (opencode's
   server API), roost#76 (a fresh pane is not listed before its first turn).
+- A pane state for a turn that ended on a question to the owner. roost is
+  adding `asking` (#73, part 2), with `reason` `peck`, `question` or `ask` on
+  its `state` event line. Once it ships, the board maps `asking` to WAITING,
+  takes roost's state first, and keeps its own question test only for an
+  older roost. Until then an unknown state falls to row 18, so the mapping
+  must land with or before that roost release.
 
 ## 12. How this is checked
 

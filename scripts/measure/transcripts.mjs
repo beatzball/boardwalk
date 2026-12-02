@@ -124,6 +124,23 @@ const endsOnQuestion = (t) => {
   return endsOnQuestionBefore(line);
 };
 
+/**
+ * The peck rule since 2026-12-02 (#73), as server/transcript/text.ts has it:
+ * the last line that is not blank is the peck skill's fixed closing line,
+ * with at most one `>` before it. Kept in step with that file by hand.
+ */
+const PECK_CLOSING_LINE = 'Reply `defaults` to take every recommendation, or answer only the ones you want to change.';
+const lastLine = (t) => {
+  const last = t.trimEnd();
+  return last.slice(last.lastIndexOf('\n') + 1).trim();
+};
+const endsOnPeck = (t) => {
+  const line = lastLine(t);
+  return line === PECK_CLOSING_LINE || (line[0] === '>' && line.slice(1).trim() === PECK_CLOSING_LINE);
+};
+/** A peck's first question, as the card shows it: a line that opens `**Q1` and then no digit. */
+const hasFirstQuestion = (t) => t.split('\n').some((l) => /^\s*\*\*Q1(?!\d)/.test(l));
+
 function claude() {
   const files = newest(path.join(os.homedir(), '.claude', 'projects'), { depth: 1 });
   console.log(`# Claude Code: ${files.length} newest transcripts`);
@@ -140,6 +157,11 @@ function claude() {
   let question = 0;
   let questionBefore = 0;
   let nearMiss = 0;
+  let peck = 0;
+  let peckQuoted = 0;
+  let peckNoQ1 = 0;
+  let peckMissedBefore = 0;
+  let defaultsElse = 0;
   for (const f of files) {
     const recs = tailRecords(f);
     const usageById = new Map();
@@ -185,8 +207,15 @@ function claude() {
           if (!text) continue;
           finished++;
           if (endsOnQuestionBefore(text)) questionBefore++;
+          if (endsOnPeck(text)) {
+            peck++;
+            if (lastLine(text)[0] === '>') peckQuoted++;
+            if (!hasFirstQuestion(text)) peckNoQ1++;
+            // The question test before #73 is the question mark rule alone.
+            if (!endsOnQuestion(text)) peckMissedBefore++;
+          } else if (lastLine(text).includes('`defaults`')) defaultsElse++;
           if (endsOnQuestion(text)) question++;
-          else if (/\?/.test(text.replace(/\s+$/, '').split('\n').slice(-3).join('\n'))) nearMiss++;
+          else if (!endsOnPeck(text) && /\?/.test(text.replace(/\s+$/, '').split('\n').slice(-3).join('\n'))) nearMiss++;
           break;
         }
       }
@@ -201,7 +230,8 @@ function claude() {
   console.log(`  as a FIFO: ${queueUnderflow} dequeues of an empty queue, ${queueLeft} left queued at the end`);
   turnEnds.print('the three records before turn_duration');
   console.log(`\nusage: ${usageMessages} messages with usage, ${usageDiffer} records whose usage differs from the first of its message`);
-  console.log(`question test: ${finished} finished turns, ${question} end on a question (${questionBefore} by the rule before #28), ${nearMiss} more have "?" in their last 3 lines`);
+  console.log(`question test: ${finished} finished turns, ${question} end on a question by the question mark rule (${questionBefore} by the rule before #28), ${nearMiss} more have "?" in their last 3 lines`);
+  console.log(`peck rule (#73): ${peck} end on the peck's closing line (${peckQuoted} as a quote, ${peckNoQ1} with no **Q1 line); the test before #73 missed ${peckMissedBefore} of them; ${defaultsElse} more end on another line that names \`defaults\``);
 
   // How far from the end each record a card needs lies, in transcripts over 1 MiB.
   const big = newest(path.join(os.homedir(), '.claude', 'projects'), { depth: 1, minSize: 1 << 20 }).slice(0, 120);

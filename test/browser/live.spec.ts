@@ -3,9 +3,10 @@
  * three fake agents, working, blocked and done, each visible in its column;
  * a state change on screen without a reload, within a second (card spec,
  * section 9, "Targets"); a pane that closes while it works, in DONE under
- * "Ended unexpectedly" (#64); a planted control that hides the columns and must
- * fail the check; and, with roost not running or not named, the page draws
- * the board with the warning, not an error page.
+ * "Ended unexpectedly" (#64); a reply that is a peck, in WAITING (#73); a
+ * planted control that hides the columns and must fail the check; and, with
+ * roost not running or not named, the page draws the board with the warning,
+ * not an error page.
  *
  * This file starts its own roost server and boards, so the agents it makes
  * never show on another file's board. The board gets a stand-in `claude` that
@@ -131,6 +132,12 @@ test('a pane that closes while working shows in DONE under "Ended unexpectedly",
   const page = await openOn(browser, board);
   await page.goto(board.url);
   await expectShown(cardIn(page, 'Working', 'ending-agent'));
+  // How many agents the board counts now, ending-agent among them. The
+  // checks below compare with this, so they hold however many agents the
+  // tests before this one made.
+  const summary = page.locator('bw-board p.summary');
+  const agents = Number(/^(\d+) agents?,/.exec(((await summary.textContent()) ?? '').trim())?.[1]);
+  expect(agents, 'the summary names a count of agents').toBeGreaterThan(0);
 
   // The agent exits and its pane closes while it works: roost writes a
   // `closed` line from `working` (row 1 of the truth table).
@@ -141,8 +148,13 @@ test('a pane that closes while working shows in DONE under "Ended unexpectedly",
   );
   await expect(cardIn(page, 'Attention', 'ending-agent')).toHaveCount(0);
   await expect(cardIn(page, 'Working', 'ending-agent')).toHaveCount(0);
-  // Four agents, and only the blocked one needs you: the ended card is not counted.
-  await expect(page.locator('bw-board p.summary')).toHaveText('4 agents, 1 needs you');
+  // One died card for the pane, not two: a second `closed` line for it once
+  // made another, with no name (#78).
+  const ended = column(page, 'Done').getByRole('group', { name: 'Ended unexpectedly', exact: true, includeHidden: true });
+  await expect(ended.getByRole('article', { includeHidden: true })).toHaveCount(1);
+  // The same number of agents as before the close, and only the blocked one
+  // needs you: the ended card is still an agent, once, but it needs no one.
+  await expect(summary).toHaveText(`${agents} agents, 1 needs you`);
 
   // Planted control, must fail the check: a card that is on screen, but in
   // another column, is not found in the group. So the check above looked
@@ -153,6 +165,38 @@ test('a pane that closes while working shows in DONE under "Ended unexpectedly",
     (err: Error) => err,
   );
   expect(failure, 'the check found a card outside the "Ended unexpectedly" group').not.toBeNull();
+  await page.context().close();
+});
+
+test('an agent whose reply is a peck shows in WAITING, with its first question (#73)', async ({ browser }) => {
+  // Two Claude Code agents end a turn on the same peck, written by hand
+  // (test/fixtures/transcripts). Only the first keeps the peck skill's
+  // closing line; the second rewords it, so it is DONE.
+  const pecking = await server.spawnAgent({ name: 'peck-agent' });
+  const reworded = await server.spawnAgent({ name: 'reworded-agent' });
+  for (const [agent, fixture] of [
+    [pecking, 'claude-turn-peck.jsonl'],
+    [reworded, 'claude-turn-peck-reworded.jsonl'],
+  ] as const) {
+    await agent.working();
+    await agent.transcriptAppend(fixture);
+    await agent.done();
+  }
+  const page = await openOn(browser, board);
+  await page.goto(board.url);
+  await expectShown(cardIn(page, 'Waiting', 'peck-agent'));
+  await expectShown(cardIn(page, 'Waiting', 'peck-agent').getByText('**Q1 · How many retries**', { exact: true }));
+  await expect(cardIn(page, 'Done', 'peck-agent')).toHaveCount(0);
+
+  // Planted control, must fail the check: the reworded peck is on screen,
+  // in DONE, so the check above found WAITING from the closing line and
+  // looked inside that column, not anywhere on the page.
+  await expectShown(cardIn(page, 'Done', 'reworded-agent'));
+  const failure = await expectShown(cardIn(page, 'Waiting', 'reworded-agent'), { timeout: 2_000 }).then(
+    () => null,
+    (err: Error) => err,
+  );
+  expect(failure, 'the check found a card that is not in WAITING').not.toBeNull();
   await page.context().close();
 });
 
