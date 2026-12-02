@@ -69,7 +69,7 @@ function source(): FleetSource {
     fileStamp: async () => stamp,
     project: async () => null,
     now: () => Date.now(),
-    home: '/home/u',
+    home: '/tmp/boardwalk-fixture/u',
   });
 }
 

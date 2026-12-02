@@ -17,6 +17,9 @@ const RECENT = NOW_S - 5 * 60;
 
 const at = (f: PaneFacts) => place(f, NOW);
 
+/** A home folder for tests that need one of their own: synthetic, never a real one. */
+const HOME = '/tmp/boardwalk-fixture/u';
+
 let interrupted: TranscriptSummary;
 let apiError: TranscriptSummary;
 let over: TranscriptSummary;
@@ -46,7 +49,7 @@ describe('the fixture transcripts say what the rows need', () => {
 
 describe('the truth table (card spec, section 7), read from the top', () => {
   it('row 1: a pane that closed while it was working is a died card in ATTENTION', () => {
-    const model = new FleetModel('/home/u');
+    const model = new FleetModel(HOME);
     model.applySnapshot(snapshot([recordedPane('%1')]));
     model.applyEvent(event({ pane: '%1', event: 'closed', from: 'working', to: null, ts: RECENT }), NOW);
     const [card] = model.cards(NOW);
@@ -59,7 +62,7 @@ describe('the truth table (card spec, section 7), read from the top', () => {
   });
 
   it('row 1, the other way: a pane that closed from done is removed', () => {
-    const model = new FleetModel('/home/u');
+    const model = new FleetModel(HOME);
     model.applySnapshot(snapshot([recordedPane('%3')]));
     model.applyEvent(event({ pane: '%3', event: 'closed', from: 'done', to: null }), NOW);
     expect(model.cards(NOW)).toEqual([]);
@@ -256,8 +259,9 @@ describe('the card fields (card spec, section 5)', () => {
     expect(card(facts({ worktree: '/tmp/bw-0123456789ab-Fixture/wt/a' })).dir).toBe('~/wt/a');
     expect(card(facts({}, { summary: { ...over, dir: '/tmp/bw-0123456789ab-Fixture/work/api/sub' } })).dir).toBe('~/work/api/sub');
     expect(card(facts()).dir).toBe('~/work/api');
-    expect(tildePath('/elsewhere', '/home/u')).toBe('/elsewhere');
-    expect(tildePath('/home/user2/x', '/home/u')).toBe('/home/user2/x');
+    expect(tildePath('/elsewhere', HOME)).toBe('/elsewhere');
+    // A folder whose name only starts with the home folder's is not under it.
+    expect(tildePath('/tmp/boardwalk-fixture/u2/x', HOME)).toBe('/tmp/boardwalk-fixture/u2/x');
   });
 
   it("files the card under git's project, else the directory's last folder", () => {
@@ -294,14 +298,14 @@ describe('the card fields (card spec, section 5)', () => {
     const o = {
       sessionId: 'abc',
       kind: 'interactive',
-      cwd: '/home/u/src/site',
+      cwd: `${HOME}/src/site`,
       name: null,
       status: 'busy',
       state: null,
       startedAt: 1_796_000_000,
       pid: 1,
     };
-    expect(outsideCard(o, '/home/u', null)).toMatchObject({
+    expect(outsideCard(o, HOME, null)).toMatchObject({
       key: 's:abc',
       origin: 'outside',
       pane: null,
@@ -310,6 +314,6 @@ describe('the card fields (card spec, section 5)', () => {
       column: 'working',
       chip: 'outside',
     });
-    expect(outsideCard({ ...o, status: 'idle' }, '/home/u', null).column).toBe('idle');
+    expect(outsideCard({ ...o, status: 'idle' }, HOME, null).column).toBe('idle');
   });
 });
