@@ -114,7 +114,17 @@ describe('the fleet reader on a throwaway roost server', () => {
     await left.working();
     await left.die();
     const snap = await reader.read();
-    expect(pane(snap, left)).toMatchObject({ shell: true, state: 'working' });
+    // No harness under the shell: the process check found the agent gone.
+    expect(pane(snap, left)).toMatchObject({ shell: true, state: 'working', agentsAlive: [] });
+  });
+
+  it('finds a harness alive under a pane, by the name its process runs under (row 2)', async () => {
+    const named = await server.spawnAgent({ name: 'named', processName: 'claude' });
+    const plain = await server.spawnAgent({ name: 'plain' });
+    const snap = await reader.read();
+    expect(pane(snap, named)!.agentsAlive).toEqual(['claude']);
+    // A fake agent with no harness name is `node`, which is no harness.
+    expect(pane(snap, plain)!.agentsAlive).toEqual([]);
   });
 
   it('lists a Claude Code session no pane holds, and not one a pane holds', async () => {

@@ -18,6 +18,7 @@
 import type { Card } from '../../board/card.js';
 import type { FleetSnapshot, OutsideSession, RoostEvent } from '../fleet/index.js';
 import {
+  agentLeft,
   closedLineCard,
   DIALOG_NOT_READ,
   DIED_FROM,
@@ -107,7 +108,7 @@ export class FleetModel {
         continue;
       }
       was.pane = pane;
-      was.shellReads = pane.shell ? was.shellReads + 1 : 0;
+      was.leftReads = agentLeft(pane) ? was.leftReads + 1 : 0;
       if (was.eventAt === null || snap.startedAt >= was.eventAt) {
         was.state = pane.state;
         was.since = pane.since ?? was.lastEventTs;

@@ -65,6 +65,23 @@ describe('a status read', () => {
     model.applySnapshot(snapshot([shell]));
     expect(only(model)).toMatchObject({ chip: 'failed', reason: 'died: the agent left and a shell has the pane' });
   });
+
+  it('counts only the reads that find no harness under the shell, and starts again at one that does (#93)', () => {
+    const gone = recordedPane('%6', { agentsAlive: [] });
+    const alive = recordedPane('%6', { agentsAlive: ['claude'] });
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot([alive]));
+    model.applySnapshot(snapshot([alive]));
+    model.applySnapshot(snapshot([alive]));
+    expect(only(model).chip).toBe('working');
+    model.applySnapshot(snapshot([gone]));
+    expect(only(model).chip).toBe('working');
+    model.applySnapshot(snapshot([alive]));
+    model.applySnapshot(snapshot([gone]));
+    expect(only(model).chip).toBe('working');
+    model.applySnapshot(snapshot([gone]));
+    expect(only(model)).toMatchObject({ chip: 'failed', reason: 'died: the agent left and a shell has the pane' });
+  });
 });
 
 describe('applying an event line (section 9)', () => {

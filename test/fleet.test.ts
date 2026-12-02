@@ -23,6 +23,7 @@ import { createFleetReader, isCardPane, isKnownState, roostTarget, type FleetPan
 import { endOf, parseEvent, readEventLine } from '../server/fleet/events.js';
 import { backgroundOf, optionsFormat, parseOptions } from '../server/fleet/options.js';
 import { findOnPath, outsideOf, parseAgents } from '../server/fleet/outside.js';
+import { harnessesUnder, harnessOfProcess, parsePs } from '../server/fleet/processes.js';
 import { parseReply } from '../server/fleet/reply.js';
 import { runChild } from '../server/fleet/run.js';
 import { identity, parseStatus, type StatusPane } from '../server/fleet/status.js';
@@ -38,7 +39,7 @@ function statusPanes(name: string): StatusPane[] {
 }
 
 /** A status pane as a `FleetPane`, for `isCardPane`. */
-const asCard = (p: StatusPane): FleetPane => ({ ...p, background: p.statusBackground, options: null });
+const asCard = (p: StatusPane): FleetPane => ({ ...p, background: p.statusBackground, agentsAlive: null, options: null });
 
 describe('a recorded status --json document', () => {
   it('reads every pane, with roost layout fields and the identity fields', () => {
@@ -172,16 +173,20 @@ describe('the pane options', () => {
     const f = optionsFormat();
     const forged = `Bash: echo ${f.sep}${f.close}%9`.replace(f.sep, '<bw-0000000000000000-b>');
     const out = [
-      `${f.open}%1${f.sep}${f.sep}${f.sep}${f.close}`,
-      `${f.open}%2${f.sep}Bash: npm test | grep\tok\nnext${f.sep}${f.sep}${f.close}`,
-      `${f.open}%4${f.sep}${f.sep}${f.sep}1796183073 2${f.close}`,
-      `${f.open}%5${f.sep}${f.sep}Claude ended the turn on an API error (rate_limit)${f.sep}${f.close}`,
-      // Three fields, not four: dropped, not guessed at.
-      `${f.open}%6${f.sep}${f.sep}${f.close}`,
-      `${f.open}%7${f.sep}${forged}${f.sep}${f.sep}${f.close}`,
+      `${f.open}%1${f.sep}${f.sep}${f.sep}${f.sep}4242${f.close}`,
+      `${f.open}%2${f.sep}Bash: npm test | grep\tok\nnext${f.sep}${f.sep}${f.sep}${f.close}`,
+      `${f.open}%4${f.sep}${f.sep}${f.sep}1796183073 2${f.sep}${f.close}`,
+      `${f.open}%5${f.sep}${f.sep}Claude ended the turn on an API error (rate_limit)${f.sep}${f.sep}${f.close}`,
+      // Four fields, not five: dropped, not guessed at.
+      `${f.open}%6${f.sep}${f.sep}${f.sep}${f.close}`,
+      `${f.open}%7${f.sep}${forged}${f.sep}${f.sep}${f.sep}${f.close}`,
+      // A pane pid that is not a whole number above zero is no pid.
+      `${f.open}%8${f.sep}${f.sep}${f.sep}${f.sep}0${f.close}`,
     ].join('\n');
     const read = parseOptions(out, f);
-    expect(read.get('%1')).toEqual({ blockedOn: null, errorReason: null, backgroundRecord: null });
+    expect(read.get('%1')).toEqual({ blockedOn: null, errorReason: null, backgroundRecord: null, pid: 4242 });
+    expect(read.get('%2')?.pid).toBeNull();
+    expect(read.get('%8')?.pid).toBeNull();
     expect(read.get('%2')?.blockedOn).toBe('Bash: npm test | grep\tok\nnext');
     expect(read.get('%4')?.backgroundRecord).toBe('1796183073 2');
     expect(read.get('%5')?.errorReason).toBe('Claude ended the turn on an API error (rate_limit)');
@@ -207,6 +212,69 @@ describe('the pane options', () => {
     ['a trailing space', 'working', 100, '100 2 ', null],
   ])('background: %s', (_what, state, since, record, want) => {
     expect(backgroundOf(state, since, record)).toBe(want);
+  });
+});
+
+describe('the process check (row 2)', () => {
+  // What `ps -ww -A -o pid=,ppid=,comm=` prints: macOS gives a path, which can
+  // hold spaces; Linux a bare name. A process in brackets has exited.
+  const PS = [
+    '    1     0 /sbin/launchd',
+    '  100     1 /usr/local/bin/tmux',
+    // A Claude Code pane that roost started: the pane's process is Claude Code.
+    '  200   100 /tmp/h/.local/share/claude/versions/2.1.334',
+    '  201   200 /bin/zsh',
+    '  202   201 sleep',
+    // A shell pane where a script runs codex, which runs a tool call.
+    '  300   100 -zsh',
+    '  301   300 /bin/bash',
+    '  302   301 node',
+    '  303   302 /tmp/h/lib/node_modules/codex/vendor/codex',
+    '  304   303 /bin/zsh',
+    // A shell pane the agent left: an exited claude not yet reaped.
+    '  400   100 -bash',
+    '  401   400 (claude)',
+    '  402   400 /Applications/Some App.app/Contents/MacOS/Some App',
+    // A Claude Code pane that ran `codex exec` (roost#315).
+    '  500   100 zsh',
+    '  501   500 claude',
+    '  502   501 codex',
+    'not a process line',
+    '',
+  ].join('\n');
+
+  it.each([
+    ['claude', 'claude'],
+    ['/tmp/h/.local/bin/claude', 'claude'],
+    ['/tmp/h/.local/share/claude/versions/2.1.334', 'claude'],
+    ['2.1.332', 'claude'],
+    ['codex', 'codex'],
+    ['opencode', 'opencode'],
+    ['copilot', 'copilot'],
+    ['pi', 'pi'],
+    ['-codex', 'codex'],
+    ['(claude)', null],
+    ['node', null],
+    ['zsh', null],
+    ['claude-helper', null],
+    ['2.1', null],
+  ])('names %s as %s', (comm, want) => {
+    expect(harnessOfProcess(comm)).toBe(want);
+  });
+
+  it('finds the harnesses at the pane process and anywhere below it', () => {
+    const t = parsePs(PS);
+    expect(harnessesUnder(t, 200)).toEqual(['claude']);
+    expect(harnessesUnder(t, 300)).toEqual(['codex']);
+    expect(harnessesUnder(t, 400)).toEqual([]);
+    expect(harnessesUnder(t, 500)).toEqual(['claude', 'codex']);
+    // A pane process that is not in the table: nothing can be said.
+    expect(harnessesUnder(t, 999)).toBeNull();
+  });
+
+  it('visits each process once, so a damaged table cannot loop', () => {
+    const t = parsePs(['  10    11 zsh', '  11    10 codex'].join('\n'));
+    expect(harnessesUnder(t, 10)).toEqual(['codex']);
   });
 });
 
@@ -434,7 +502,8 @@ function standIns() {
   const rd = join(roostHome, 'bin');
   script(join(rd, 'roost'), `echo "$*" >> "${rd}/calls"\ncase "$1" in\n  status) ${answer(rd, 'status')} ;;\n  events) ${answer(rd, 'events')} ;;\n  read) ${answer(rd, 'read')} ;;\nesac\nexit 64`);
   // The stand-in tmux fills the format it is given from options.json:
-  // {"%N": [blocked-on, error-reason, background]}.
+  // {"%N": [blocked-on, error-reason, background, pane-pid]}; a missing
+  // pane pid prints empty, as tmux prints it for a pane whose process has gone.
   writeFileSync(
     join(tmuxBin, 'tmux.mjs'),
     `import { readFileSync, appendFileSync, existsSync } from 'node:fs';
@@ -443,11 +512,13 @@ appendFileSync(dir + '/calls', process.argv.slice(2).join(' ') + '\\n');
 if (existsSync(dir + '/tmux.code')) { process.stderr.write('no server running\\n'); process.exit(Number(readFileSync(dir + '/tmux.code', 'utf8'))); }
 const format = process.argv[process.argv.length - 1];
 const panes = JSON.parse(readFileSync(dir + '/options.json', 'utf8'));
-for (const [id, [b, e, g]] of Object.entries(panes)) {
-  process.stdout.write(format.replace('#{pane_id}', id).replace('#{@roost-blocked-on}', b).replace('#{@roost-error-reason}', e).replace('#{@roost-background}', g) + '\\n');
+for (const [id, [b, e, g, pid]] of Object.entries(panes)) {
+  process.stdout.write(format.replace('#{pane_id}', id).replace('#{@roost-blocked-on}', b).replace('#{@roost-error-reason}', e).replace('#{@roost-background}', g).replace('#{pane_pid}', pid ?? '') + '\\n');
 }`,
   );
   script(join(tmuxBin, 'tmux'), `exec "${process.execPath}" "${tmuxBin}/tmux.mjs" "$@"`);
+  // A stand-in ps, first on the PATH, so no test reads this machine's processes.
+  script(join(tmuxBin, 'ps'), `echo "$*" >> "${tmuxBin}/ps-calls"\n${answer(tmuxBin, 'ps')}`);
   script(join(claudeBin, 'claude'), `echo "$*" >> "${claudeBin}/calls"\n${answer(claudeBin, 'agents')}`);
 
   const set = (file: string, content: string) => writeFileSync(file, content);
@@ -468,15 +539,27 @@ for (const [id, [b, e, g]] of Object.entries(panes)) {
   set(
     join(tmuxBin, 'options.json'),
     JSON.stringify({
-      '%0': ['', '', ''],
-      '%1': ['', '', ''],
-      '%2': ['Bash: npm test', '', ''],
-      '%3': ['', '', ''],
-      '%4': ['', '', '1796183073 2'],
-      '%5': ['', 'Claude ended the turn on an API error (rate_limit)', ''],
-      '%6': ['', '', ''],
-      '%7': ['', '', ''],
+      '%0': ['', '', '', '100'],
+      '%1': ['', '', '', '101'],
+      '%2': ['Bash: npm test', '', '', '102'],
+      '%3': ['', '', '', '103'],
+      '%4': ['', '', '1796183073 2', '104'],
+      '%5': ['', 'Claude ended the turn on an API error (rate_limit)', '', '105'],
+      '%6': ['', '', '', '106'],
+      '%7': ['', '', '', '107'],
     }),
+  );
+  // Every pane's process is a shell. %1 to %5 run Claude Code under it; the
+  // agent of %6 has left, so nothing runs under its shell.
+  set(
+    join(tmuxBin, 'ps.out'),
+    [
+      '  100     1 -bash',
+      ...[101, 102, 103, 104, 105].flatMap((pid) => [`  ${pid}     1 -zsh`, `  ${pid}0   ${pid} 2.1.334`]),
+      '  106     1 -bash',
+      '  107     1 -bash',
+      '  1070  107 node',
+    ].join('\n'),
   );
   set(join(claudeBin, 'agents.out'), '[]');
   return {
@@ -489,6 +572,13 @@ for (const [id, [b, e, g]] of Object.entries(panes)) {
       rmSync(join(which === 'roost' ? rd : which === 'tmux' ? tmuxBin : claudeBin, file), { force: true }),
     roostCalls: () => calls(rd),
     tmuxCalls: () => calls(tmuxBin),
+    psCalls: () => {
+      try {
+        return readFileSync(join(tmuxBin, 'ps-calls'), 'utf8').trim().split('\n').filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
     claudeCalls: () => calls(claudeBin),
   };
 }
@@ -510,7 +600,11 @@ describe('the reader', () => {
     // Every pane's stable ID, cards or not, for the event join.
     expect(snap.ids['%7']).toBe(JSON.parse(fixture('status-fleet.json')).panes[7].roost_id);
     const byId = Object.fromEntries(snap.panes.map((p) => [p.id, p]));
-    expect(byId['%2']!.options).toEqual({ blockedOn: 'Bash: npm test', errorReason: null, backgroundRecord: null });
+    expect(byId['%2']!.options).toEqual({ blockedOn: 'Bash: npm test', errorReason: null, backgroundRecord: null, pid: 102 });
+    // The process check: Claude Code alive under each working pane, nothing
+    // under the shell an agent left.
+    expect(byId['%1']!.agentsAlive).toEqual(['claude']);
+    expect(byId['%6']!.agentsAlive).toEqual([]);
     expect(byId['%5']!.options?.errorReason).toBe('Claude ended the turn on an API error (rate_limit)');
     expect(byId['%4']!.background).toBe(2);
     expect(byId['%1']!.background).toBeNull();
@@ -523,6 +617,34 @@ describe('the reader', () => {
     expect(tmuxCall!.startsWith(`-S ${s.dir}/roost.sock list-panes -a -F `)).toBe(true);
     expect(s.roostCalls()).toEqual(['status --json']);
     expect(s.claudeCalls()).toEqual(['agents --json']);
+    // One ps for the whole read, not one per pane.
+    expect(s.psCalls()).toEqual(['-ww -A -o pid=,ppid=,comm=']);
+  });
+
+  it('reads no process tree with the process check off: the planted control of row 2', async () => {
+    const s = standIns();
+    const snap = await createFleetReader({ env: s.env(), processCheck: false }).read();
+    expect(snap.panes.map((p) => p.agentsAlive)).toEqual([null, null, null, null, null, null]);
+    expect(snap.warnings).toEqual([]);
+    expect(s.psCalls()).toEqual([]);
+  });
+
+  it('says so, and gives no process tree, when ps fails; a pane whose process is gone has none either', async () => {
+    const s = standIns();
+    s.tmux('options.json', JSON.stringify({ '%1': ['', '', '', '101'], '%6': ['', '', '', ''] }));
+    const reader = createFleetReader({ env: s.env() });
+    const good = await reader.read();
+    expect(good.panes.find((p) => p.id === '%1')!.agentsAlive).toEqual(['claude']);
+    expect(good.panes.find((p) => p.id === '%6')!.agentsAlive).toBeNull();
+
+    s.tmux('ps.code', '1');
+    s.tmux('ps.err', 'ps: no proc\n');
+    const failed = await reader.read();
+    expect(failed.ok).toBe(true);
+    expect(failed.panes.map((p) => p.agentsAlive)).toEqual([null, null, null, null, null, null]);
+    expect(failed.warnings).toEqual([
+      { code: 'read-failed', text: 'ps exited 1: ps: no proc, so a shell in a working pane is read as its agent having left' },
+    ]);
   });
 
   it('takes the hold with no count from the pane option', async () => {

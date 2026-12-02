@@ -17,8 +17,8 @@
  *   `background`, `dialog` and the two options `blockedOn` and
  *   `errorReason`; `transcript` is for the transcript summary (#5), never
  *   for a card (section 10: a card carries no transcript path);
- * - section 7's truth table reads `state`, `shell`, `dialog.answered` and
- *   `background`; the order within a column is `session`, `window`, `index`,
+ * - section 7's truth table reads `state`, `shell`, `agentsAlive`,
+ *   `dialog.answered` and `background`; the order within a column is `session`, `window`, `index`,
  *   then `OutsideSession.startedAt`;
  * - section 9's model reads `startedAt` (an event newer than the status read
  *   wins), `ok` (a failed read keeps the last good value), and the event
@@ -84,6 +84,8 @@ export interface PaneOptions {
   errorReason: string | null;
   /** `@roost-background` as it is stored, `"<stamp> N"` or `"<stamp> ?"`. `FleetPane.background` is what it means. */
   backgroundRecord: string | null;
+  /** `#{pane_pid}`, the pane's own process: not an option, but read in the same call. Row 2's process check starts here. */
+  pid: number | null;
 }
 
 /** One pane of `roost status --json` that is a card (spec section 2), with its options. */
@@ -132,6 +134,15 @@ export interface FleetPane {
   was: string | null;
   /** Whether the report behind the badge was checked against the pane's process tree. */
   verified: boolean | null;
+  /**
+   * The harnesses with a process alive in the pane's process tree, the pane's
+   * own process or any below it, from one `ps` per status read (truth table
+   * row 2; server/fleet/processes.ts): `claude` (Claude Code's version-named
+   * binary included), `codex`, `opencode`, `copilot`, `pi`. `[]` when none is.
+   * `null` when the check could not run: `ps` failed, tmux gave no pane pid,
+   * or the pane's process ended between the two reads.
+   */
+  agentsAlive: string[] | null;
   /** The pane options; `null` when they could not be read for this pane. */
   options: PaneOptions | null;
 }
