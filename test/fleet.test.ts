@@ -126,6 +126,7 @@ describe('a recorded status --json document', () => {
       dialog: null,
       was: null,
       verified: null,
+      agentAlive: null,
     });
     // A pane running `claude` is a card by its command alone.
     expect(panes.filter((p) => isCardPane(asCard(p))).map((p) => p.id)).toEqual(['%1']);
@@ -293,6 +294,8 @@ describe('roost events lines', () => {
       to: 'blocked',
       turn: 1,
       reason: 'Bash: npm test',
+      exitStatus: null,
+      exitSignal: null,
       cursor: '1796183071-95434:1:616',
     });
   });
@@ -332,6 +335,8 @@ describe('roost events lines', () => {
         to: 'gone',
         turn: null,
         reason: 'f-y9j-3zw two',
+        exitStatus: null,
+        exitSignal: null,
         cursor: '1796188189-45674:1:1292',
       },
     });
@@ -587,8 +592,28 @@ describe('the reader', () => {
   it('reads an asking status', async () => {
     const s = standIns();
     s.roost('status.out', fixture('status-asking.json'));
-    expect((await createFleetReader({ env: s.env() }).read()).panes).toMatchObject([{ id: '%1', state: 'asking' }]);
+    const snap = await createFleetReader({ env: s.env() }).read();
+    expect(snap.panes.map((p) => [p.windowName, p.state])).toEqual([
+      ['question', 'asking'], ['peck', 'asking'], ['ask', 'asking'],
+    ]);
     expect(isKnownState('asking')).toBe(true);
+  });
+
+  it('skips ps with known liveness and reads it once when a shell needs the fallback', async () => {
+    const s = standIns();
+    const status = JSON.parse(fixture('status-agent-alive.json'));
+    const [alive, gone, unknown] = status.panes;
+    const reader = createFleetReader({ env: s.env() });
+
+    s.roost('status.out', JSON.stringify({ ...status, panes: [alive, gone] }));
+    const known = await reader.read();
+    expect(known.panes.map((p) => [p.agentAlive, p.agentsAlive])).toEqual([[true, null], [false, null]]);
+    expect(s.psCalls()).toEqual([]);
+
+    s.roost('status.out', fixture('status-agent-alive.json'));
+    const fallback = await reader.read();
+    expect(fallback.panes.find((p) => p.id === unknown.id)).toMatchObject({ agentAlive: null, agentsAlive: ['claude'] });
+    expect(s.psCalls()).toEqual(['-ww -A -o pid=,ppid=,comm=']);
   });
 
   it('joins status, pane options and outside sessions into one snapshot', async () => {
@@ -638,6 +663,9 @@ describe('the reader', () => {
 
   it('says so, and gives no process tree, when ps fails; a pane whose process is gone has none either', async () => {
     const s = standIns();
+    const status = JSON.parse(fixture('status-fleet.json'));
+    status.panes.find((p: { id: string }) => p.id === '%1').command = 'sh';
+    s.roost('status.out', JSON.stringify(status));
     s.tmux('options.json', JSON.stringify({ '%1': ['', '', '', '101'], '%6': ['', '', '', ''] }));
     const reader = createFleetReader({ env: s.env() });
     const good = await reader.read();
@@ -650,7 +678,7 @@ describe('the reader', () => {
     expect(failed.ok).toBe(true);
     expect(failed.panes.map((p) => p.agentsAlive)).toEqual([null, null, null, null, null, null]);
     expect(failed.warnings).toEqual([
-      { code: 'read-failed', text: 'ps exited 1: ps: no proc, so a shell in a working pane is read as its agent having left' },
+      { code: 'read-failed', text: 'ps exited 1: ps: no proc' },
     ]);
   });
 

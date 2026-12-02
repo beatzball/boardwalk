@@ -39,6 +39,7 @@ async function fleet(label = 'pane:%1', owners = new Map<string, string>()) {
     return {
       ts, server: FIRST_BOOT, pane: '%2', window: '@2', sessionId: null,
       event: 'state', from: 'idle', to: 'working', turn: 1, reason: '',
+      exitStatus: null, exitSignal: null,
       cursor: String(++serial), ...fields,
     };
   }

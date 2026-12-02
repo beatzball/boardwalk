@@ -88,6 +88,8 @@ export interface RoostEvent {
   to: string | null;
   turn: number | null;
   reason: string;
+  exit_status?: number | null;
+  exit_signal?: string | null;
   cursor: string;
 }
 
@@ -227,6 +229,8 @@ function sandboxEnv(dir: string, roostHome: string, socket: string): NodeJS.Proc
 }
 
 export interface SpawnAgentOptions {
+  /** Let roost launch the process directly so tmux can report its exit status. */
+  captureExit?: boolean;
   /** Consume submitted terminal prompts and start a turn. */
   acceptPrompts?: boolean;
   /** The window name, and the agent's folder name. Letters, digits, `-`. */
@@ -271,6 +275,14 @@ export class RoostServer {
   /** `tmux -S <this socket> ...`, and only this socket. */
   tmux(args: string[]): Promise<RunResult> {
     return run('tmux', ['-S', this.socket, ...args], { env: this.env });
+  }
+
+  async tmuxSupportsExitStatus(): Promise<boolean> {
+    const result = await this.tmux(['display-message', '-p', '#{version}']);
+    const version = /(\d+)\.(\d+)/.exec(result.stdout);
+    if (result.code !== 0 || !version) throw new Error(`Could not read the test server's tmux version: ${result.stderr || result.stdout}`);
+    const [, major, minor] = version;
+    return Number(major) > 3 || (Number(major) === 3 && Number(minor) >= 6);
   }
 
   /** `<roost>/bin/roost ...` against this server. */
@@ -375,21 +387,14 @@ export class RoostServer {
       }
       target.push('-t', `=${name}:`);
     }
-    const made = await this.tmux([
-      'new-window',
-      ...target,
-      '-d',
-      '-P',
-      '-F',
-      '#{pane_id}',
-      '-n',
-      opts.name,
-      '-c',
-      cwd,
-      cmd.join(' '),
-    ]);
-    const pane = made.stdout.trim();
-    if (made.code !== 0 || !/^%\d+$/.test(pane)) throw new Error(`new-window failed (${made.code}): ${made.stderr}`);
+    const made = opts.captureExit
+      ? await this.roost(['spawn', '--json', '--cwd', cwd, opts.name, ...target, process.execPath, FAKE_AGENT, agentDir])
+      : await this.tmux([
+          'new-window', ...target, '-d', '-P', '-F', '#{pane_id}', '-n', opts.name, '-c', cwd, cmd.join(' '),
+        ]);
+    if (made.code !== 0) throw new Error(`starting ${opts.name} failed (${made.code}): ${made.stderr}`);
+    const pane = opts.captureExit ? JSON.parse(made.stdout).pane : made.stdout.trim();
+    if (typeof pane !== 'string' || !/^%\d+$/.test(pane)) throw new Error(`no pane reported for ${opts.name}`);
 
     const agent = new FakeAgent(this, opts.name, agentDir, pane, sessionId, cwd, transcript, harness);
     await waitFor(() => existsSync(path.join(agentDir, 'pid')), { what: `the fake agent ${opts.name} to start` });
@@ -713,8 +718,8 @@ export class FakeAgent {
   }
 
   /** The agent exits and its pane closes: roost writes a `closed` line. */
-  async close(): Promise<RoostEvent> {
-    await this.run('exit');
+  async close(status?: 0 | 1): Promise<RoostEvent> {
+    await this.run(status === undefined ? 'exit' : `exit ${status}`);
     await waitFor(async () => (await this.status()) === undefined, { what: `${this.name}'s pane to close` });
     return this.expectClosed();
   }

@@ -60,6 +60,8 @@ function readLine(line: string, onFanout?: (event: PaneLessFanout) => void): Eve
     to: str(doc.to),
     turn: int(doc.turn),
     reason: str(doc.reason) ?? '',
+    exitStatus: event === 'closed' ? int(doc.exit_status) : null,
+    exitSignal: event === 'closed' ? str(doc.exit_signal) || null : null,
   };
   // The graph opts into these lifecycle lines. The board still sees only
   // the cursor and never applies the line to a card.

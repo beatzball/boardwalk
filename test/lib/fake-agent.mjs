@@ -8,7 +8,7 @@
 // "error". A test waits for that line, so no step waits on a pause.
 //
 // It reports to roost the way an agent does: through the public verbs
-// (`roost state`, `roost identify`, `roost reply`), and, for what only a
+// (`roost state`, `roost identify`, `roost reply`, `roost ask`), and, for what only a
 // harness hook can say (a dialog, background work, an API error), through
 // roost's own hook script with a Claude Code shaped payload from
 // test/fixtures/hooks. It runs inside the pane, so roost's check that a
@@ -21,6 +21,7 @@
 //   working|idle|blocked|done|error
 //                                roost state STATE; fails unless roost says the
 //                                badge landed (`recorded` in its --json answer)
+//   ask                          mark a turn as waiting through roost ask
 //   send JSON                   send [target, from, prompt] inside this pane
 //   reply TEXT                   roost reply, TEXT on stdin. TEXT that starts
 //                                with `"` is a JSON string (for newlines)
@@ -36,7 +37,7 @@
 //                                commands meanwhile: tmux names the pane after
 //                                that shell while this agent is alive
 //   die                          exit; the shell under the agent keeps the pane
-//   exit                         exit 99; the pane closes
+//   exit [0|1]                   close the pane, optionally with a native status
 //
 // In FIXTURE files, {{session_id}}, {{cwd}}, {{transcript}} and {{now}} (an
 // ISO time) are filled in, JSON-escaped.
@@ -117,6 +118,7 @@ const verbs = {
     ]);
   },
   working: () => setState('working'),
+  ask: () => sh(config.roost, ['ask']),
   idle: () => setState('idle'),
   blocked: () => setState('blocked'),
   done: () => setState('done'),
@@ -185,7 +187,7 @@ function step() {
     const rest = sp < 0 ? '' : line.slice(sp + 1);
     if (verb === 'die' || verb === 'exit') {
       ack(ran, true);
-      process.exit(verb === 'exit' ? 99 : 0);
+      process.exit(verb === 'die' || rest === '0' ? 0 : rest === '1' ? 1 : 99);
     }
     try {
       if (!(verb in verbs)) throw new Error(`unknown command: ${verb}`);

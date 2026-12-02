@@ -70,6 +70,8 @@ export function event(fields: Partial<RoostEvent> & Pick<RoostEvent, 'pane'>): R
     to: null,
     turn: null,
     reason: '',
+    exitStatus: null,
+    exitSignal: null,
     cursor: 'c-1',
     ...fields,
   };

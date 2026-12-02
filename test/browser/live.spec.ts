@@ -15,7 +15,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Page } from '@playwright/test';
-import { shq, startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
+import { startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
 import { expect, startBoard, test, type StartedBoard } from './fixtures.js';
 import { expectShown } from './visible.js';
 
@@ -221,38 +221,54 @@ test('an agent whose reply is a peck shows in WAITING, with its first question (
   await page.context().close();
 });
 
+test('a crashed pane shows the same exit status on its card and detail (#109)', async ({ browser }) => {
+  test.skip(!(await server.tmuxSupportsExitStatus()), 'Native exit details require tmux 3.6 or later');
+  const agent = await server.spawnAgent({ name: 'crashed-agent', captureExit: true });
+  await agent.working();
+  const page = await openOn(browser, board);
+  try {
+    await page.goto(board.url);
+    await expect(live(page)).toHaveCount(1);
+    const working = cardIn(page, 'Working', agent.name);
+    await working.scrollIntoViewIfNeeded();
+    await expectShown(working);
+    expect(await agent.close(1)).toMatchObject({ reason: 'exited', exit_status: 1 });
+
+    const ended = cardInGroup(page, 'Ended unexpectedly', agent.name);
+    await ended.scrollIntoViewIfNeeded();
+    const text = 'died: the pane closed while it was working (exited with status 1)';
+    const reason = ended.getByText(text, { exact: true });
+    await expectShown(reason);
+
+    // The text stays in the DOM so the control catches a visibility regression.
+    await reason.evaluate((element) => { element.style.visibility = 'hidden'; });
+    await expect(expectShown(reason, { timeout: 1_000 })).rejects.toThrow(/toBeVisible/);
+
+    await ended.getByRole('link', { name: agent.name, exact: true }).click();
+    const detail = page.getByRole('region', { name: 'Card', exact: true });
+    await expectShown(detail.getByText(text, { exact: true }));
+  } finally {
+    await page.context().close();
+  }
+});
+
 test('roost with asking keeps an older done peck in WAITING (#80)', async ({ browser }) => {
   const asking = await server.spawnAgent({ name: 'asking-status-agent' });
   const peck = await server.spawnAgent({ name: 'done-peck-agent' });
   const finished = await server.spawnAgent({ name: 'finished-status-agent' });
   await asking.working();
   await asking.transcriptAppend('claude-turn-done.jsonl');
-  await asking.done();
+  await asking.run('ask', 'done');
+  await asking.expectState('asking');
   await peck.working();
   await peck.transcriptAppend('claude-turn-peck.jsonl');
   await peck.done();
   await finished.working();
   await finished.done('Finished.');
 
-  // The pinned roost predates asking. Supply a schema 1 status document
-  // with the documented badge and keep the peck's pre-upgrade done badge.
-  const home = path.join(server.dir, 'roost-asking');
-  const fixture = path.join(home, 'status.json');
-  const status = await server.status();
-  status.panes.find((pane) => pane.id === asking.pane)!.state = 'asking';
-  expect(status.panes.find((pane) => pane.id === peck.pane)?.state).toBe('done');
-  mkdirSync(path.join(home, 'bin'), { recursive: true });
-  writeFileSync(fixture, JSON.stringify(status));
-  writeFileSync(path.join(home, 'VERSION'), '0.19.0\n');
-  writeFileSync(path.join(home, 'bin', 'roost'), `#!/bin/sh
-if [ "$1" = status ] && [ "$2" = --json ]; then
-  exec cat ${shq(fixture)}
-fi
-export ROOST_HOME=${shq(server.roostHome)}
-exec ${shq(path.join(server.roostHome, 'bin', 'roost'))} "$@"
-`, { mode: 0o755 });
-
-  const native = await startBoard(server, { ...env, ROOST_HOME: home });
+  // Start a fresh model so the first paint reads roost's native asking badge
+  // beside the peck whose question only exists in the transcript.
+  const native = await startBoard(server, env);
   try {
     const page = await openOn(browser, native);
     try {

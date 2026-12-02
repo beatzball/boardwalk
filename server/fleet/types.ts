@@ -17,7 +17,7 @@
  *   `background`, `dialog` and the two options `blockedOn` and
  *   `errorReason`; `transcript` is for the transcript summary (#5), never
  *   for a card (section 10: a card carries no transcript path);
- * - section 7's truth table reads `state`, `shell`, `agentsAlive`,
+ * - section 7's truth table reads `state`, `shell`, `agentAlive`, `agentsAlive`,
  *   `dialog.answered` and `background`; the order within a column is `session`, `window`, `index`,
  *   then `OutsideSession.startedAt`;
  * - section 9's model reads `startedAt` (an event newer than the status read
@@ -134,12 +134,14 @@ export interface FleetPane {
   was: string | null;
   /** Whether the report behind the badge was checked against the pane's process tree. */
   verified: boolean | null;
+  /** Whether roost's recorded agent process is alive. Null without process evidence. */
+  agentAlive: boolean | null;
   /**
    * The harnesses with a process alive in the pane's process tree, the pane's
-   * own process or any below it, from one `ps` per status read (truth table
-   * row 2; server/fleet/processes.ts): `claude` (Claude Code's version-named
+   * own process or any below it, from a `ps` read when needed (truth table
+   * row 2 and the roost#315 note): `claude` (Claude Code's version-named
    * binary included), `codex`, `opencode`, `copilot`, `pi`. `[]` when none is.
-   * `null` when the check could not run: `ps` failed, tmux gave no pane pid,
+   * `null` when the check was skipped, `ps` failed, tmux gave no pane pid,
    * or the pane's process ended between the two reads.
    */
   agentsAlive: string[] | null;
@@ -210,6 +212,9 @@ export interface RoostEvent {
   turn: number | null;
   /** The dialog text, error reason, asking rule (question, peck or ask), or how the pane closed. */
   reason: string;
+  /** Exit code or signal name from a closed line, when roost could read it. */
+  exitStatus: number | null;
+  exitSignal: string | null;
   cursor: string;
 }
 

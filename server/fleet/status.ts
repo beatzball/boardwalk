@@ -84,6 +84,7 @@ function statusPane(raw: unknown): StatusPane | null {
     dialog: dialog(raw.dialog),
     was: str(raw.was),
     verified: typeof raw.verified === 'boolean' ? raw.verified : null,
+    agentAlive: typeof raw.agent_alive === 'boolean' ? raw.agent_alive : null,
   };
 }
 

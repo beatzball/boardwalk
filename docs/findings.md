@@ -20,6 +20,28 @@ removed window without a hook's removal hint reported `unknown`.
 Reconciling the old boot after stopping the server reported `server-gone`.
 The recordings are in `test/fixtures/roost/events-closed.ndjson`.
 
+### Native exit details (issue #109)
+
+Measured 2026-12-02 on a throwaway roost 0.20.0 server with tmux 3.6.
+Start each harness with `roost spawn` from an empty temporary directory
+with an isolated config and a loopback API address. Set the pane's badge
+to `working` before `exec` so roost logs the close. Wait for the empty
+prompt and use the quit gesture without submitting a prompt to a model.
+All six `closed` lines reported `from: "working"` and `reason: "exited"`.
+
+| Harness | Quit gesture | `exit_status` | `exit_signal` |
+|---|---|---:|---|
+| Claude Code 2.1.334 | `/exit` | 0 | `null` |
+| Claude Code 2.1.334 | Ctrl-C twice, following the on-screen hint | 0 | `null` |
+| Claude Code 2.1.334 | Ctrl-D twice, following the on-screen hint | 0 | `null` |
+| Codex 0.171.0 | `/quit` | 0 | `null` |
+| Codex 0.171.0 | Ctrl-C, which quit on the first press at the empty prompt | 0 | `null` |
+| Codex 0.171.0 | Ctrl-D | 0 | `null` |
+
+Fake agents started through `roost spawn` also reported exit status 1
+for a failed exit and `exit_signal: "KILL"` for a signal. See
+`test/fixtures/roost/events-exit-status.ndjson`.
+
 ## The cost of a board build (issue #10, item 1)
 
 Measured 2026-12-01. roost 0.15.0, tmux 3.6, Node 24.22.1, macOS 26.3 on an

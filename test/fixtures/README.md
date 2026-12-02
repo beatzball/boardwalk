@@ -47,7 +47,9 @@ the run token with `0123456789ab`. The fleet reader's unit tests
 | `status-new-fields.json` | `status-fleet.json` with fields roost has never printed (at the top, on a pane, in a dialog) and a state the board does not know |
 | `status-no-identity.json` | written by hand: a document without the fields roost added after its first `status --json` (the identity fields, the stable ID, the worktree) |
 | `events-fanout.ndjson` | `roost events`, as printed by roost 0.16.0 on another throwaway server with `ROOST_FANOUT_GRACE=0`, after `roost fanout new`, two `fanout add --no-prompt` workers running `/bin/sh`, the second one's pane killed, `fanout done` for the first, `fanout wait` and `fanout forget`. A third worker, `ghost`, is the folder and `claimed` file that an `add` stopped between its claim and its spawn leaves, made by hand so `wait` marks it gone having never started. Three lines have `"pane": null` (issue #63); `forget` writes none. Nothing in it needed replacing |
-| `status-asking.json`, `events-asking.ndjson` | Written by hand from roost#365's schema 1 documentation. Record these from a throwaway server after roost 0.19.0 is released (#80). |
+| `status-asking.json`, `events-asking.ndjson` | Recorded on roost 0.20.0 and tmux 3.6. Fake agents entered `asking` by publishing a question, publishing a peck, and running `roost ask` before ending a turn. The event fixture keeps the transitions into and out of `asking`. |
+| `events-exit-status.ndjson` | Recorded on roost 0.20.0 and tmux 3.6. Panes started by `roost spawn` exited with status 0 or 1, or received `KILL`. |
+| `status-agent-alive.json` | Recorded on roost 0.20.0 with tmux 3.4. The fixture keeps three panes whose foreground command was a shell. A valid process stamp identifies a live fake agent, a stale stamp identifies an exited one, and the third pane has no stamp. |
 
 ## `hooks/`
 
