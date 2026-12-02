@@ -1,42 +1,62 @@
-import { html, svg } from 'lit';
+import { html, isServer, svg } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { definePageData } from '@beatzball/litro';
 import { LitroPage, pageReset } from '@beatzball/litro/runtime';
-import { tokens } from '../components/tokens.js';
+import { PAGE_HEAD, stateStyles, tokens } from '../components/tokens.js';
 import { graphStyles } from '../graph/styles.js';
-import { activity, defaultNode, edges, mapLayout, nodes, sessions, stateLabels } from '../graph/sample.js';
+import { activity, defaultNode, edges, nodes, sessions, stateLabels } from '../graph/sample.js';
+import { clusterHalo, curve, curvePath, groups, initialPositions, links, views, type View } from '../graph/layout.js';
+import { GraphMotion } from '../graph/motion.js';
 
 export const pageData = definePageData(async () => ({
   seoTitle: 'Fleet graph · boardwalk',
-  seoHead: '<meta name="color-scheme" content="light dark" />' +
-    '<style>html,body{margin:0;background:#e7ecea}' +
-    '@media (prefers-color-scheme:dark){html,body{background:#11191c}}</style>',
+  seoHead: PAGE_HEAD,
 }));
 
-const layouts = { desktop: mapLayout('desktop'), phone: mapLayout('phone') };
 const stateCounts = Object.entries(stateLabels).map(([state, label]) => ({
   state, label, count: [...nodes.values()].filter((node) => node.state === state).length,
 }));
 
-function marker(state: keyof typeof stateLabels) {
+function marker(state: keyof typeof stateLabels, view: View) {
   switch (state) {
     case 'working':
-      return svg`<circle class="halo" r="14"/><circle class="dot" r="6.5"/><circle class="core" r="2"/>`;
+      return svg`<circle class="glow" r="27" fill=${`url(#working-${view})`}/>
+        <circle class="dot" r="10"/><circle class="core" r="3"/>`;
     case 'needs-you':
-      return svg`<circle class="attention-ring" r="14"/><path class="dot" d="M0 -8 8 0 0 8 -8 0Z"/><circle class="core" r="1.8"/>`;
+      return svg`<circle class="glow" r="39" fill=${`url(#attention-${view})`}/>
+        <circle class="attention-ring" r="19"/><path class="dot" d="M0 -14 14 0 0 14 -14 0Z"/>
+        <circle class="core" r="3.6"/>`;
     case 'done':
-      return svg`<rect class="dot" x="-4.5" y="-4.5" width="9" height="9" rx="2"/>`;
+      return svg`<rect class="dot" x="-6" y="-6" width="12" height="12" rx="3"/>`;
     case 'idle':
-      return svg`<circle class="dot" r="5"/>`;
+      return svg`<circle class="dot" r="6.5"/>`;
   }
 }
 
 @customElement('page-graph')
 export class GraphPage extends LitroPage {
-  static styles = [pageReset, tokens, graphStyles];
+  static styles = [pageReset, tokens, stateStyles, graphStyles];
 
   @state() private selected = defaultNode;
   @state() private paused = false;
+  private motion: GraphMotion | null = null;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.hasUpdated) this.requestUpdate();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.motion?.disconnect();
+    this.motion = null;
+  }
+
+  protected updated(): void {
+    if (isServer || !this.isConnected) return;
+    this.motion ??= new GraphMotion(this.shadowRoot!);
+    this.motion.setPaused(this.paused);
+  }
 
   private select(id: string): void {
     this.selected = id;
@@ -49,57 +69,69 @@ export class GraphPage extends LitroPage {
     }
   }
 
-  private renderMap(view: keyof typeof layouts) {
-    const layout = layouts[view];
-    const positions = new Map(layout.sessions.flatMap(({ nodes }) => nodes.map((p) => [p.node.id, p] as const)));
+  private renderMap(view: View) {
+    const positions = initialPositions[view];
+    const { width, height } = views[view];
+    const scale = view === 'phone' ? 0.68 : 1;
     return svg`
-      <svg class="map map-${view}" viewBox=${layout.viewBox} role="group" aria-label="Agents grouped by session">
-        ${layout.sessions.map((session) => svg`
-          <g class="session">
-            <rect class="zone" x=${session.x} y=${session.y} width=${layout.width} height=${layout.height} rx="10"/>
-            <text class="zone-name" x=${session.x + 13} y=${session.y + (view === 'phone' ? 18 : 23)}>${session.name}</text>
-            <text class="zone-count" text-anchor="end" x=${session.x + layout.width - 13}
-              y=${session.y + (view === 'phone' ? 18 : 23)}>${session.nodes.length} agents</text>
-          </g>`)}
-        ${edges.map((edge) => {
-          const from = positions.get(edge.from)!;
-          const to = positions.get(edge.to)!;
-          const selected = this.selected === edge.from || this.selected === edge.to;
-          const dx = to.x - from.x;
-          const dy = to.y - from.y;
-          // Ease out of the origin and into the destination. On the phone,
-          // lean sideways only when the two nodes are in separate zones.
-          const d = edge.kind === 'fanout' || Math.abs(dx) < 12
-            ? `M ${from.x} ${from.y} L ${to.x} ${to.y}`
-            : view === 'phone' && !('older' in edge)
-              ? `M ${from.x} ${from.y} C ${(from.x + to.x) / 2} ${from.y + dy * 0.15}, ${(from.x + to.x) / 2} ${to.y}, ${to.x} ${to.y}`
-              : `M ${from.x} ${from.y} C ${from.x + dx * 0.66} ${from.y}, ${to.x - dx * 0.4} ${to.y}, ${to.x} ${to.y}`;
+      <svg class="map map-${view}" viewBox=${`0 0 ${width} ${height}`} role="group" aria-label="Agents grouped by session">
+        <defs>
+          <radialGradient id=${`working-${view}`} class="working-gradient">
+            <stop offset="0" stop-opacity=".75"/><stop offset=".48" stop-opacity=".32"/><stop offset="1" stop-opacity="0"/>
+          </radialGradient>
+          <radialGradient id=${`attention-${view}`} class="attention-gradient">
+            <stop offset="0" stop-opacity=".95"/><stop offset=".54" stop-opacity=".48"/><stop offset="1" stop-opacity="0"/>
+          </radialGradient>
+          ${groups.map(({ name }, i) => svg`
+            <radialGradient id=${`session-${view}-${i}`} class="session-gradient" data-session=${name}>
+              <stop offset="0" stop-opacity=".22"/><stop offset=".58" stop-opacity=".12"/><stop offset="1" stop-opacity="0"/>
+            </radialGradient>`)}
+        </defs>
+        ${groups.map(({ name, members }, index) => {
+          const halo = clusterHalo(positions, members, view);
           return svg`
-            <g class="edge ${edge.kind} ${'older' in edge ? 'older' : ''} ${selected ? 'related' : ''}" aria-hidden="true">
-              <path class="track" d=${d}/>
-              ${'older' in edge ? null : svg`
-                <path class="pulse" pathLength="100" d=${d} style=${`animation-delay:${edge.delay}s`}/>
-                ${'reply' in edge ? svg`
-                  <path class="pulse return" pathLength="100" d=${d} style=${`animation-delay:${edge.delay + 3}s`}/>
-                ` : null}
-              `}
+            <g class="session" aria-hidden="true">
+              <ellipse cx=${halo.x} cy=${halo.y} rx=${halo.rx} ry=${halo.ry} fill=${`url(#session-${view}-${index})`}/>
+              <text class="session-label" text-anchor="middle" x=${halo.x} y=${halo.top}>${name}</text>
             </g>`;
         })}
-        ${layout.sessions.flatMap((session) => session.nodes.map(({ node, x, y }) => {
-          const selected = this.selected === node.id;
-          const label = node.showLabel;
+        ${links.map(({ from, to, source, target, delay, kind }, index) => {
+          const start = positions[source]!;
+          const end = positions[target]!;
+          const d = curvePath(start, curve(start, end, index), end);
+          const selected = this.selected === from || this.selected === to;
           return svg`
-            <g class="node ${node.state}" transform=${`translate(${x} ${y})`} role="button" tabindex="0"
+            <g class="edge ${kind} ${delay === undefined ? 'older' : ''} ${selected ? 'related' : ''}" aria-hidden="true">
+              <path class="track" d=${d}/>
+              ${delay === undefined ? null : svg`
+                <path class="wake" d=${d}/>
+                <g class="pulse">
+                  <circle class="pulse-aura" r=${8 * scale}/><circle class="pulse-head" r=${4.3 * scale}/>
+                </g>`}
+            </g>`;
+        })}
+        ${[...nodes.values()].map((node, index) => {
+          const { x, y } = positions[index]!;
+          const selected = this.selected === node.id;
+          const label = node.showLabel && (view === 'desktop' || !['latency', 'compatibility', 'memory'].includes(node.id));
+          // Keep the persistent labels clear of the busiest part of the web.
+          const beside = view === 'desktop' && node.id === 'latency';
+          const above = view === 'desktop' && (node.id === 'coordinator' || node.id === 'memory');
+          return svg`
+            <g class="node ${node.state}" transform=${`translate(${x.toFixed(2)} ${y.toFixed(2)})`} role="button" tabindex="0"
               aria-label=${`${node.name}, ${stateLabels[node.state]}, ${node.session}`} aria-pressed=${selected}
               @click=${() => this.select(node.id)} @keydown=${(event: KeyboardEvent) => this.onNodeKey(event, node.id)}>
-              <circle class="target" r="13"/>
-              <circle class="selection" r="13"/>
-              ${marker(node.state)}
-              <text class="node-label ${label ? '' : 'secondary'}" text-anchor="middle" y=${node.id === 'survey' ? -10 : view === 'phone' ? 16 : 20}>${node.name}</text>
+              <g transform=${`scale(${scale})`}>
+                <circle class="target" r="19"/>
+                <circle class="selection" r="19"/>
+                ${marker(node.state, view)}
+                <text class="node-label ${label ? '' : 'secondary'}"
+                  text-anchor=${beside ? 'start' : 'middle'} x=${beside ? 17 : 0}
+                  y=${beside ? 4 : above ? -17 : 29}>${node.name}</text>
+              </g>
             </g>`;
-        }))}
-      </svg>
-    `;
+        })}
+      </svg>`;
   }
 
   private renderSelection() {
@@ -110,7 +142,7 @@ export class GraphPage extends LitroPage {
         <p class="eyebrow">Selected agent</p>
         <div class="agent-heading">
           <h2 id="selected-heading">${node.name}</h2>
-          <span class="badge ${node.state}">${stateLabels[node.state]}</span>
+          <span class="chip" data-chip=${node.state}>${stateLabels[node.state]}</span>
         </div>
         <p class="agent-session">${node.session} session</p>
         ${node.id === defaultNode ? html`

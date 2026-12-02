@@ -6,28 +6,17 @@ export const stateLabels = {
 } as const;
 
 export type State = keyof typeof stateLabels;
-export type Point = readonly [number, number];
 
 type SampleNode = readonly [id: string, name: string, state: State, showLabel?: true];
 
 interface SampleSession {
   name: string;
-  desktop: Point;
-  phone: Point;
   nodes: readonly SampleNode[];
-  slots?: readonly Point[];
 }
-
-const grid: readonly Point[] = [
-  [0, 0], [1, 0], [2, 0], [3, 0], [0, 2], [1, 2], [2, 2], [3, 2],
-];
-const nearRight = [...grid.slice(3, 4), ...grid.slice(0, 3), ...grid.slice(4)];
 
 export const sessions: readonly SampleSession[] = [
   {
-    name: 'Control', desktop: [370, 179], phone: [93, 128],
-    // Keep the lead above the other nodes so its four links have room to spread.
-    slots: [[1.5, 0], [0, 1.85], [1, 1.85], [2, 1.85], [3, 1.85], [0, 3.65], [1, 3.65], [3, 3.65]],
+    name: 'Control',
     nodes: [
       ['coordinator', 'Coordinator', 'working', true],
       ['triage', 'Triage', 'working'],
@@ -37,10 +26,16 @@ export const sessions: readonly SampleSession[] = [
       ['handoff', 'Handoff', 'idle'],
       ['notes', 'Notes', 'idle'],
       ['observer', 'Observer', 'working'],
+      ['routing', 'Routing', 'idle'],
+      ['jobs', 'Jobs', 'working'],
+      ['watch', 'Watch', 'idle'],
+      ['archive-log', 'Archive log', 'done'],
+      ['inbox', 'Inbox', 'idle'],
+      ['handover', 'Handover', 'done'],
     ],
   },
   {
-    name: 'Build', desktop: [39, 18], phone: [7, 7], slots: nearRight,
+    name: 'Build',
     nodes: [
       ['compiler', 'Compiler', 'working', true],
       ['package', 'Package', 'done'],
@@ -50,10 +45,16 @@ export const sessions: readonly SampleSession[] = [
       ['schema', 'Schema', 'working'],
       ['types', 'Types', 'done'],
       ['lint', 'Lint', 'idle'],
+      ['config', 'Config', 'idle'],
+      ['linker', 'Linker', 'working'],
+      ['vendor', 'Vendor', 'done'],
+      ['symbols', 'Symbols', 'idle'],
+      ['optimise', 'Optimise', 'idle'],
+      ['compile-docs', 'Build docs', 'done'],
     ],
   },
   {
-    name: 'Verify', desktop: [701, 18], phone: [179, 7],
+    name: 'Verify',
     nodes: [
       ['checks', 'Checks', 'done', true],
       ['unit', 'Unit', 'done'],
@@ -63,10 +64,16 @@ export const sessions: readonly SampleSession[] = [
       ['browser', 'Browser', 'working'],
       ['smoke', 'Smoke', 'idle'],
       ['regression', 'Regression', 'idle'],
+      ['matrix', 'Matrix', 'working'],
+      ['isolation', 'Isolation', 'done'],
+      ['retries', 'Retries', 'idle'],
+      ['assertions', 'Assertions', 'done'],
+      ['snapshots', 'Snapshots', 'idle'],
+      ['timing', 'Timing', 'working'],
     ],
   },
   {
-    name: 'Release', desktop: [39, 342], phone: [7, 249], slots: nearRight,
+    name: 'Release',
     nodes: [
       ['gate', 'Release gate', 'needs-you', true],
       ['manifest', 'Manifest', 'done'],
@@ -76,11 +83,16 @@ export const sessions: readonly SampleSession[] = [
       ['changelog', 'Changelog', 'done'],
       ['rollout', 'Rollout', 'idle'],
       ['rollback', 'Rollback', 'idle'],
+      ['notes-release', 'Release notes', 'done'],
+      ['bundle', 'Bundle', 'working'],
+      ['promote', 'Promote', 'idle'],
+      ['install', 'Install', 'done'],
+      ['provenance', 'Provenance', 'idle'],
+      ['retention', 'Retention', 'idle'],
     ],
   },
   {
-    name: 'Research', desktop: [701, 342], phone: [179, 249],
-    slots: [[0.5, 0], [0, 1.85], [1.5, 1.85], [3, 1.85], [0, 3.65], [1, 3.65], [2, 3.65], [3, 3.65]],
+    name: 'Research',
     nodes: [
       ['survey', 'Survey lead', 'working', true],
       ['latency', 'Latency', 'working', true],
@@ -90,6 +102,12 @@ export const sessions: readonly SampleSession[] = [
       ['sampling', 'Sampling', 'done'],
       ['trace', 'Trace', 'idle'],
       ['archive', 'Archive', 'idle'],
+      ['baseline', 'Baseline', 'done'],
+      ['footprint', 'Footprint', 'working'],
+      ['profiling', 'Profiling', 'idle'],
+      ['stability', 'Stability', 'done'],
+      ['feedback', 'Feedback', 'idle'],
+      ['limits', 'Limits', 'idle'],
     ],
   },
 ];
@@ -100,7 +118,15 @@ export const nodes = new Map(sessions.flatMap(({ name: session, nodes }) =>
 
 export const defaultNode = 'gate';
 
-export const edges = [
+export interface Edge {
+  from: string;
+  to: string;
+  kind: 'send' | 'fanout';
+  delay?: number;
+  reply?: true;
+}
+
+export const edges: readonly Edge[] = [
   { from: 'coordinator', to: 'compiler', kind: 'send', delay: 0 },
   { from: 'coordinator', to: 'checks', kind: 'send', delay: 0.8, reply: true },
   { from: 'coordinator', to: 'gate', kind: 'send', delay: 2.4 },
@@ -108,11 +134,20 @@ export const edges = [
   { from: 'survey', to: 'latency', kind: 'fanout', delay: 0.5 },
   { from: 'survey', to: 'compatibility', kind: 'fanout', delay: 1, reply: true },
   { from: 'survey', to: 'memory', kind: 'fanout', delay: 1.5 },
-  { from: 'compiler', to: 'assets', kind: 'send', delay: 0, older: true },
-  { from: 'checks', to: 'coverage', kind: 'send', delay: 0, older: true },
-] as const satisfies readonly {
-  from: string; to: string; kind: 'send' | 'fanout'; delay: number; reply?: true; older?: true;
-}[];
+  // Earlier collaboration gives the web context while the current sends stand out.
+  ...([
+    ['triage', 'intake'], ['triage', 'scheduler'], ['scheduler', 'jobs'],
+    ['jobs', 'observer'], ['observer', 'watch'],
+    ['compiler', 'assets'], ['assets', 'cache'], ['bundler', 'package'],
+    ['schema', 'types'], ['linker', 'symbols'], ['package', 'manifest'],
+    ['checks', 'coverage'], ['coverage', 'unit'], ['browser', 'snapshots'],
+    ['integration', 'assertions'], ['fixtures', 'isolation'], ['smoke', 'matrix'],
+    ['manifest', 'bundle'], ['artifacts', 'signing'], ['artifacts', 'retention'],
+    ['version', 'changelog'], ['rollout', 'rollback'], ['install', 'promote'],
+    ['latency', 'sampling'], ['latency', 'timing'], ['memory', 'profiling'],
+    ['sampling', 'trace'], ['baseline', 'footprint'], ['compatibility', 'stability'],
+  ] as const).map(([from, to]): Edge => ({ from, to, kind: 'send' })),
+];
 
 export const activity = [
   { time: '09:42:08', node: 'gate', action: 'needs you', kind: 'attention', detail: 'Waiting for release approval' },
@@ -120,29 +155,3 @@ export const activity = [
   { time: '09:41:56', node: 'survey', action: 'started a fan-out', kind: 'fanout', detail: 'Latency, Compatibility, Memory' },
   { time: '09:41:48', node: 'gate', action: 'received a prompt', kind: 'send', detail: 'Sent by Coordinator' },
 ] as const;
-
-export function mapLayout(view: 'desktop' | 'phone') {
-  const phone = view === 'phone';
-  const width = phone ? 162 : 220;
-  const height = phone ? 107 : 151;
-  return {
-    viewBox: phone ? '0 0 348 363' : '0 0 960 511',
-    width,
-    height,
-    sessions: sessions.map((session) => {
-      const [x, y] = session[view];
-      const slots = session.slots ?? grid;
-      return {
-        name: session.name, x, y,
-        nodes: session.nodes.map(([id], index) => {
-          const [column, row] = slots[index]!;
-          return {
-            node: nodes.get(id)!,
-            x: x + (phone ? 24 : 34) + column * (phone ? 38 : 50),
-            y: y + (phone ? 43 : 57) + row * (phone ? 13 : 19),
-          };
-        }),
-      };
-    }),
-  };
-}
