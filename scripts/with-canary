@@ -117,6 +117,7 @@ env -u TMUX -u TMUX_PANE -u ROOST_SOCKET -u ROOST_SOCKET_FLAG -u ZDOTDIR -u ROOS
   CODEX_HOME="$canary/codex" COPILOT_HOME="$canary/copilot" \
   PI_CODING_AGENT_DIR="$canary/pi/agent" OPENCODE_CONFIG_DIR="$canary/opencode" \
   ROOST_RECORD_DIR="$canary/roost-records" ROOST_SHAPE_DIR="$canary/roost-shapes" \
+  ROOST_EXT_STATE="$canary/roost-ext-state" \
   PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$pw_default}" \
   BOARDWALK_CANARY="$canary" BOARDWALK_RUN_TOKEN="$token" BOARDWALK_REAL_HOME="$real_home" \
   BOARDWALK_SCRATCH="$run/scratch" TMUX_TMPDIR="$run/tmux" \

@@ -213,6 +213,10 @@ function sandboxEnv(dir: string, roostHome: string, socket: string): NodeJS.Proc
     COPILOT_HOME: `${dir}/copilot`,
     PI_CODING_AGENT_DIR: `${dir}/pi/agent`,
     OPENCODE_CONFIG_DIR: `${dir}/opencode`,
+    // The board's own state (its sessions and audit log, board.db), where
+    // roost puts an extension's. Without it the board writes data/ in the
+    // checkout. The board makes the folder, 0700.
+    ROOST_EXT_STATE: `${dir}/ext-state`,
     // What roost gives an extension that declares `needs: ["fleet"]`, so the
     // board started with this environment reaches this server and no other.
     ROOST_HOME: roostHome,

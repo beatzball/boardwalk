@@ -96,6 +96,7 @@ function wrapperEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     'OPENCODE_CONFIG_DIR',
     'ROOST_RECORD_DIR',
     'ROOST_SHAPE_DIR',
+    'ROOST_EXT_STATE',
     'BOARDWALK_CANARY',
     'BOARDWALK_RUN_TOKEN',
     'BOARDWALK_REAL_HOME',
