@@ -15,6 +15,7 @@ reads it:
 | file | the turn |
 |---|---|
 | `claude-turn-done.jsonl` | a prompt, a reply, and `turn_duration`: over |
+| `claude-turn-typed.jsonl` | the same turn as Claude Code 2.1.334 writes it: the prompt carries `origin.kind` `human`, which the conversation view needs to show it as a prompt (issue #8) |
 | `claude-turn-question.jsonl` | over, and the reply ends on a question (WAITING) |
 | `claude-turn-running.jsonl` | a tool call with no result yet: running |
 | `claude-turn-interrupted.jsonl` | a reply cut off, then `[Request interrupted by user]` |

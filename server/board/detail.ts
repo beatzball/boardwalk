@@ -1,0 +1,257 @@
+/**
+ * Reads one card's detail (issue #8): its conversation from the transcript,
+ * and its newest reply from `roost read --json`, which wins over the
+ * transcript's copy (card spec, section 5, "end of last reply").
+ *
+ * The card source says where each card's transcript and replies are
+ * (`CardSource.target`); a key that comes from a page only ever selects one
+ * of the board's own cards, so no path and no pane name comes from the page.
+ *
+ * How roost's newest read is used:
+ *
+ * - `source` `reply` or `record` with `stale: false` is the reply. It takes
+ *   the place of the transcript's last message from the agent only when
+ *   that message comes after the last prompt and has the same words (roost's
+ *   copy is whole). Otherwise it is added at the end: a harness whose
+ *   transcript the board does not read, or a transcript that is behind,
+ *   whose last message is an earlier turn's reply and stays;
+ * - `stale: true` is an earlier turn's reply on a pane that is busy now, and
+ *   `source: "screen"` is the screen. Each is shown apart, labelled, as
+ *   text, never as the reply.
+ *
+ * The agent's words are rendered from Markdown here, with raw HTML escaped
+ * (markdown.ts). Prompts, commands and errors stay text.
+ */
+import { createHash } from 'node:crypto';
+import type { Card, Warning } from '../../board/card.js';
+import {
+  DETAIL_PAGE,
+  type CardDetail,
+  type DetailMessage,
+  type EarlierPage,
+  type OtherRead,
+} from '../../board/detail.js';
+import { harnessText, OUTSIDE_LINE } from '../../board/display.js';
+import type { ReplyRead, ReplyResult } from '../fleet/index.js';
+import type { ChatMessage, ConversationOptions, ConversationPage, TranscriptHarness } from '../transcript/index.js';
+import { firstChars, MESSAGE_CHARS } from '../transcript/text.js';
+import type { CardSource, CardTarget } from './source.js';
+
+export interface DetailDeps {
+  conversation: (path: string, harness: TranscriptHarness, opts: ConversationOptions) => Promise<ConversationPage>;
+  /** `roost read --json` for a pane: the stable ID or a `%N`. */
+  readReply: (pane: string) => Promise<ReplyResult>;
+  /** Markdown to HTML, raw HTML escaped. */
+  render: (text: string) => string;
+  now: () => number;
+}
+
+/** Why a key opens nothing, in words. */
+export const UNKNOWN_CARD =
+  'This board has no card by this name. Its pane may have closed before the board started, or more than a day ago.';
+
+const PROBLEM_TEXT = {
+  missing: 'The transcript is not at the path roost has for this pane.',
+  empty: 'The transcript is empty.',
+  unreadable: 'The transcript could not be read.',
+} as const;
+
+/** Why there is no transcript to read, in words (card spec, section 5, "what each harness can fill"). */
+function noTranscriptNote(card: Card): string {
+  if (card.origin === 'outside') return `${OUTSIDE_LINE}. Phase 1 reads no conversation for a session outside roost.`;
+  const h = card.harness;
+  if (h === 'claude' || h === 'codex') return `roost has no transcript for this ${harnessText(h)} pane yet.`;
+  if (h === 'opencode') return 'opencode keeps no transcript the board reads; roost\'s recorded reply is all there is (roost#152).';
+  if (h === 'pi') return 'The board does not read pi\'s transcript in Phase 1; roost\'s recorded reply is all there is.';
+  if (h === null) return 'The harness is unknown, so the board reads no transcript; roost\'s recorded reply is all there is.';
+  return `${harnessText(h)} keeps no transcript the board reads; roost's recorded reply is all there is.`;
+}
+
+function fromChat(m: ChatMessage, render: DetailDeps['render']): DetailMessage {
+  const out: DetailMessage = {
+    id: m.id,
+    role: m.role,
+    text: m.role === 'assistant' ? null : m.text,
+    html: m.role === 'assistant' ? render(m.text) : null,
+    at: m.at,
+  };
+  if (m.output !== undefined) out.output = m.output;
+  if (m.midTurn) out.midTurn = true;
+  if (m.truncated) out.truncated = true;
+  return out;
+}
+
+/** roost's reply as the view's message, cut where the transcript's would be. */
+function fromRoost(r: ReplyRead, id: string, at: number | null, render: DetailDeps['render']): DetailMessage {
+  const cut = r.text.length > MESSAGE_CHARS;
+  const text = cut ? firstChars(r.text, MESSAGE_CHARS) : r.text;
+  const out: DetailMessage = {
+    id,
+    role: 'assistant',
+    text: null,
+    html: render(text),
+    at,
+    roost: { turn: r.turn, final: r.final, background: r.background },
+  };
+  if (cut) out.truncated = true;
+  return out;
+}
+
+/** A current reply (card spec, section 5): `reply` or `record`, and not stale. */
+export function isCurrentReply(r: ReplyRead): boolean {
+  return (r.source === 'reply' || r.source === 'record') && !r.stale;
+}
+
+/**
+ * Is a transcript message the reply roost recorded? The same words, whatever
+ * whitespace is between them (the transcript and the harness's hook join a
+ * reply's parts each their own way), or the start of them when the
+ * transcript's copy was cut. The transcript carries no roost turn number,
+ * so the words are what can be matched.
+ */
+export function sameReply(m: ChatMessage, recorded: string): boolean {
+  const words = m.text.replace(/\s+/g, '');
+  const whole = recorded.replace(/\s+/g, '');
+  return words === whole || (m.truncated === true && words.length > 0 && whole.startsWith(words));
+}
+
+/**
+ * The conversation with roost's reply in it. It takes the place of the
+ * agent's last message after the last prompt only when that message is the
+ * same reply. Otherwise it goes at the end, and the message stays: roost can
+ * record a turn's reply before the harness has written the turn to its
+ * transcript, and then the transcript's last message is an earlier turn's
+ * reply, or the agent's words from earlier in this turn.
+ */
+export function withRoostReply(chats: readonly ChatMessage[], r: ReplyRead, render: DetailDeps['render']): DetailMessage[] {
+  const messages = chats.map((m) => fromChat(m, render));
+  let lastPrompt = -1;
+  let lastAgent = -1;
+  chats.forEach((m, i) => {
+    if (m.role === 'user') lastPrompt = i;
+    if (m.role === 'assistant') lastAgent = i;
+  });
+  if (lastAgent > lastPrompt && sameReply(chats[lastAgent]!, r.text)) {
+    const was = messages[lastAgent]!;
+    messages[lastAgent] = fromRoost(r, was.id, was.at, render);
+    return messages;
+  }
+  return [...messages, fromRoost(r, `r${r.turn ?? ''}`, null, render)];
+}
+
+function otherOf(r: ReplyRead): OtherRead | null {
+  if (r.source === 'screen') return { kind: 'screen', text: r.text, turn: null, state: r.state };
+  if (r.stale) return { kind: 'stale', text: firstChars(r.text, MESSAGE_CHARS), turn: r.turn, state: r.state };
+  return null;
+}
+
+/**
+ * The name the page knows a transcript by: a hash, so its path, which the
+ * card does not carry either (card spec, section 10), stays on the server.
+ */
+export function conversationOf(target: CardTarget): string | null {
+  const t = target.transcript;
+  if (!t) return null;
+  return createHash('sha256').update(`${t.harness}\0${t.path}`).digest('base64url').slice(0, 22);
+}
+
+function statusOf(target: CardTarget): CardDetail['status'] {
+  if (target.card.origin === 'outside') return 'outside';
+  return target.open ? 'open' : 'closed';
+}
+
+/** One card's detail: the newest page of its conversation, with roost's reply. Never throws. */
+export async function readCardDetail(source: CardSource, key: string, model: string, deps: DetailDeps): Promise<CardDetail> {
+  const at = deps.now();
+  const target = source.target(key);
+  if (!target) {
+    return {
+      key,
+      model,
+      at,
+      card: null,
+      status: 'unknown',
+      conversation: null,
+      messages: [],
+      before: null,
+      notes: [UNKNOWN_CARD],
+      other: null,
+      warnings: [],
+    };
+  }
+  const notes: string[] = [];
+  const warnings: Warning[] = [];
+  const [page, read] = await Promise.all([
+    target.transcript
+      ? deps.conversation(target.transcript.path, target.transcript.harness, { limit: DETAIL_PAGE }).catch(() => null)
+      : Promise.resolve(null),
+    target.replyPane ? deps.readReply(target.replyPane).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  let chats: ChatMessage[] = [];
+  let before: number | null = null;
+  if (!target.transcript) notes.push(noTranscriptNote(target.card));
+  else if (!page) notes.push(PROBLEM_TEXT.unreadable);
+  else {
+    if (page.problem) notes.push(PROBLEM_TEXT[page.problem]);
+    chats = page.messages;
+    before = page.before;
+  }
+
+  let messages: DetailMessage[] | null = null;
+  let other: OtherRead | null = null;
+  if (read && read.ok) {
+    if (isCurrentReply(read.reply)) messages = withRoostReply(chats, read.reply, deps.render);
+    else other = otherOf(read.reply);
+  } else if (read && !read.ok) {
+    warnings.push(...read.warnings.map((w) => ({ code: w.code, text: w.text })));
+  } else if (target.replyPane) {
+    warnings.push({ code: 'read-failed', text: 'roost read failed.' });
+  }
+  messages ??= chats.map((m) => fromChat(m, deps.render));
+  if (messages.length === 0 && !other && notes.length === 0) notes.push('No prompt and no reply yet.');
+
+  return {
+    key,
+    model,
+    at,
+    card: target.card,
+    status: statusOf(target),
+    conversation: conversationOf(target),
+    messages,
+    before,
+    notes,
+    other,
+    warnings,
+  };
+}
+
+/**
+ * The page of messages before `before` in the transcript the page named
+ * (`conversation`). roost's reply is never in it: it is the newest. When the
+ * card's transcript is another one now (`/clear`), nothing is read: the
+ * cursor is an offset in the old one. Never throws.
+ */
+export async function readEarlier(
+  source: CardSource,
+  key: string,
+  before: number,
+  conversation: string | null,
+  deps: DetailDeps,
+): Promise<EarlierPage> {
+  const target = source.target(key);
+  if (!target) return { conversation: null, messages: [], before: null, notes: [UNKNOWN_CARD] };
+  const now = conversationOf(target);
+  if (now !== conversation) return { conversation: now, messages: [], before: null, notes: [] };
+  if (!target.transcript) return { conversation: now, messages: [], before: null, notes: [noTranscriptNote(target.card)] };
+  const page = await deps
+    .conversation(target.transcript.path, target.transcript.harness, { limit: DETAIL_PAGE, before })
+    .catch(() => null);
+  if (!page) return { conversation: now, messages: [], before, notes: [PROBLEM_TEXT.unreadable] };
+  return {
+    conversation: now,
+    messages: page.messages.map((m) => fromChat(m, deps.render)),
+    before: page.before,
+    notes: page.problem ? [PROBLEM_TEXT[page.problem]] : [],
+  };
+}

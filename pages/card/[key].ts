@@ -1,0 +1,197 @@
+import { css, html, isServer } from 'lit';
+import { customElement } from 'lit/decorators.js';
+import { definePageData } from '@beatzball/litro';
+import { LitroPage, pageReset } from '@beatzball/litro/runtime';
+import { afterEarlier, afterNewest, conversationMark, type CardDetail } from '../../board/detail.js';
+import { joinFeed, type Membership } from '../../board/feed-browser.js';
+import { decodePageDetail, failedDetail, keyFromParam, loadPageDetail } from '../../board/page-detail.js';
+import { cardDetail, earlierMessages } from '../../server/board/detail.server.js';
+import { tokens } from '../../components/tokens.js';
+import '../../components/bw-detail.js';
+
+/**
+ * A card's detail page, `/card/<key>` (issue #8): the whole conversation,
+ * rendered on the server so the first paint is the conversation, then kept
+ * current through the same feed as the board.
+ *
+ * The feed carries cards, not conversations. When this card's conversation
+ * may have moved on (a turn started or ended, a new prompt or reply; see
+ * `conversationMark`), the page reads the newest page again with the
+ * `cardDetail` action, and keeps any earlier messages it loaded, unless the
+ * transcript is a new one (`/clear` keeps the card): then it starts over
+ * from the new transcript's newest page (`afterNewest`). A card that
+ * goes from the feed has closed: the page reads it once more, and the server
+ * answers from its transcript and roost's kept replies.
+ */
+export const pageData = definePageData(async (event) => ({
+  ...(await loadPageDetail(event, keyFromParam(event.context.params?.key))),
+  seoTitle: 'boardwalk: conversation',
+  seoHead: PAGE_HEAD,
+}));
+
+/** The same page background as the board's (pages/index.ts says why). */
+const PAGE_HEAD =
+  '<meta name="color-scheme" content="light dark" />' +
+  '<style>html,body{margin:0;background:#e7ecea}' +
+  '@media (prefers-color-scheme:dark){html,body{background:#11191c}}</style>';
+
+/** A burst of card lines makes one read, this long after the first. */
+const READ_AFTER_MS = 150;
+
+// litro names a page's element after its path: card/[key].ts is page-card-key.
+@customElement('page-card-key')
+export class CardPage extends LitroPage {
+  static styles = [
+    pageReset,
+    tokens,
+    css`
+      :host {
+        display: block;
+        min-height: 100vh;
+        background: var(--bw-bg);
+      }
+    `,
+  ];
+
+  private membership: Membership | null = null;
+  private decodedFrom: unknown = undefined;
+  private decoded: CardDetail = failedDetail('', 'This page arrived without its conversation. Reload the page.');
+  /** The detail as the page has it now: the server's, then each read since. */
+  private current: CardDetail | null = null;
+  /** The conversation mark of the card the current detail was read for. */
+  private mark = '';
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private reading = false;
+  private readAgain = false;
+  /** True once an earlier page is shown: a new read keeps the older cursor. */
+  private hasEarlier = false;
+  private loadingEarlier = false;
+
+  /** The detail in the page data, decoded once per value. */
+  private fromServer(): CardDetail {
+    if (this.serverData !== this.decodedFrom) {
+      this.decodedFrom = this.serverData;
+      this.decoded = decodePageDetail(this.serverData) ?? this.decoded;
+      this.current = null;
+    }
+    return this.decoded;
+  }
+
+  private detail(): CardDetail {
+    return this.current ?? this.fromServer();
+  }
+
+  /** The key to follow: the card's own, which a `tmp:` key gives way to. */
+  private followKey(): string {
+    const d = this.detail();
+    return d.card?.key ?? d.key;
+  }
+
+  connectedCallback(): void {
+    // LitroPage reads the page data here, so the feed starts from it.
+    super.connectedCallback();
+    if (isServer) return;
+    const d = this.detail();
+    this.mark = conversationMark(d.card);
+    this.membership = joinFeed(
+      { model: d.model, at: d.at, cards: d.card ? [d.card] : [], warnings: [] },
+      () => this.onFeed(),
+    );
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.membership?.leave();
+    this.membership = null;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private onFeed(): void {
+    const view = this.membership?.feed.view;
+    if (view?.state === 'live') {
+      const key = this.followKey();
+      const mark = conversationMark(view.cards.find((c) => c.key === key));
+      if (mark !== this.mark) {
+        this.mark = mark;
+        if (!this.timer) {
+          this.timer = setTimeout(() => {
+            this.timer = null;
+            void this.readNewest();
+          }, READ_AFTER_MS);
+        }
+      }
+    }
+    this.requestUpdate();
+  }
+
+  /** Read the newest page again; one read at a time, and one more if asked meanwhile. */
+  private async readNewest(): Promise<void> {
+    if (this.reading) {
+      this.readAgain = true;
+      return;
+    }
+    this.reading = true;
+    try {
+      const was = this.detail();
+      const next = await cardDetail({ key: this.followKey() });
+      if (!this.isConnected) return;
+      const after = afterNewest(was, next, this.hasEarlier);
+      this.current = after.detail;
+      this.hasEarlier = after.hasEarlier;
+    } catch (err) {
+      // The last good conversation stays, with a line that says it is not current.
+      const why = err instanceof Error ? err.message : String(err);
+      const was = this.detail();
+      this.current = { ...was, warnings: [{ code: 'read-failed', text: `The conversation could not be read again: ${why}` }] };
+    } finally {
+      this.reading = false;
+      this.requestUpdate();
+      if (this.readAgain) {
+        this.readAgain = false;
+        void this.readNewest();
+      }
+    }
+  }
+
+  private async readEarlier(): Promise<void> {
+    const was = this.detail();
+    if (this.loadingEarlier || was.before === null) return;
+    this.loadingEarlier = true;
+    this.requestUpdate();
+    try {
+      const page = await earlierMessages({ key: this.followKey(), before: was.before, conversation: was.conversation });
+      const merged = afterEarlier(this.detail(), was.conversation, page);
+      if (merged) {
+        this.hasEarlier = true;
+        this.current = merged;
+      } else {
+        // The transcript changed under the page: start over from the new one.
+        void this.readNewest();
+      }
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      const now = this.detail();
+      this.current = { ...now, warnings: [{ code: 'read-failed', text: `Earlier messages could not be read: ${why}` }] };
+    } finally {
+      this.loadingEarlier = false;
+      this.requestUpdate();
+    }
+  }
+
+  render() {
+    const d = this.detail();
+    const view = this.membership?.feed.view;
+    return html`<bw-detail
+      .detail=${d}
+      .state=${view?.state ?? 'fresh'}
+      .asOf=${view?.asOf ?? d.at}
+      .boardWarnings=${view?.warnings ?? []}
+      .loadingEarlier=${this.loadingEarlier}
+      data-model=${d.model}
+      @bw-earlier=${() => void this.readEarlier()}
+    ></bw-detail>`;
+  }
+}
+
+export default CardPage;

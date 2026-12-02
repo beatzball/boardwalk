@@ -137,6 +137,7 @@ describe('the live feed', () => {
       ready: () => new Promise<void>((r) => (ready = r)),
       snapshot: () => inner.snapshot(),
       subscribe: (v, l) => inner.subscribe(v, l),
+      target: (key) => inner.target(key),
     };
     const pending = nextLine(feedOf(source));
     let settled = false;

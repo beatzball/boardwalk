@@ -67,3 +67,13 @@ the conventions the code will follow.
   as failed and leaves after 24 hours, and the header no longer counts it as
   needing you. An agent that left a shell in its pane stays in ATTENTION
   (#64).
+- A card's name now opens its detail page (#8): the whole conversation,
+  oldest first, from the transcript, 100 messages at a time with a button
+  for the ones before. The newest reply is the one roost recorded, whole.
+  An earlier turn's reply and the pane's screen are shown apart, labelled,
+  never as the reply. The agent's words are rendered from Markdown on the
+  server, with code highlighted; raw HTML in a reply is shown as text,
+  pictures are not fetched, and only web links are links. The page follows
+  the conversation through the board's live feed; after `/clear` it shows
+  the new conversation and says so. A pane that closed while the board ran
+  still opens for a day, from its transcript and roost's kept replies.

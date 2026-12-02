@@ -1,7 +1,8 @@
 /**
  * One agent on the board (card spec, sections 5 and 10).
  *
- * Read-only: nothing here acts on an agent. Every value is bound as text, so
+ * Read-only: nothing here acts on an agent; the name links to the card's
+ * detail page (issue #8). Every value is bound as text, so
  * chat text can never become markup. Every element that shows what a chat
  * says or where it runs carries the `sensitive` class, for the blur switch a
  * later phase adds: the name (a chat title or a folder), the reason (a
@@ -11,6 +12,7 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { Card } from '../board/card.js';
+import { detailPath } from '../board/detail.js';
 import {
   CHECKS_TEXT,
   CHIP_LABEL,
@@ -77,6 +79,15 @@ export class BwCard extends LitElement {
         font-size: 0.9375rem;
         font-weight: 650;
         line-height: 1.3;
+      }
+      /* The name opens the card's detail (issue #8). */
+      h3 a {
+        color: inherit;
+        text-decoration: none;
+      }
+      h3 a:hover,
+      h3 a:focus-visible {
+        text-decoration: underline;
       }
       .unread {
         display: inline-block;
@@ -248,9 +259,10 @@ export class BwCard extends LitElement {
       <article class=${card.origin === 'outside' ? 'outside' : ''} aria-labelledby="name">
         <header>
           <h3 id="name">
-            ${card.unread ? html`<span class="unread" aria-hidden="true"></span><span class="vh">Unread: </span>` : nothing}<span
+            ${card.unread ? html`<span class="unread" aria-hidden="true"></span><span class="vh">Unread: </span>` : nothing}<a
               class="sensitive"
-              >${nameText(card)}</span
+              href=${detailPath(card.key)}
+              >${nameText(card)}</a
             >
           </h3>
           <span class="chip">${CHIP_LABEL[card.chip] ?? card.chip}</span>
