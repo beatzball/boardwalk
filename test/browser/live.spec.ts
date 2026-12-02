@@ -15,7 +15,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Page } from '@playwright/test';
-import { startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
+import { shq, startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
 import { expect, startBoard, test, type StartedBoard } from './fixtures.js';
 import { expectShown } from './visible.js';
 
@@ -219,6 +219,68 @@ test('an agent whose reply is a peck shows in WAITING, with its first question (
   );
   expect(failure, 'the check found a card that is not in WAITING').not.toBeNull();
   await page.context().close();
+});
+
+test('roost with asking keeps an older done peck in WAITING (#80)', async ({ browser }) => {
+  const asking = await server.spawnAgent({ name: 'asking-status-agent' });
+  const peck = await server.spawnAgent({ name: 'done-peck-agent' });
+  const finished = await server.spawnAgent({ name: 'finished-status-agent' });
+  await asking.working();
+  await asking.transcriptAppend('claude-turn-done.jsonl');
+  await asking.done();
+  await peck.working();
+  await peck.transcriptAppend('claude-turn-peck.jsonl');
+  await peck.done();
+  await finished.working();
+  await finished.done('Finished.');
+
+  // The pinned roost predates asking. Supply a schema 1 status document
+  // with the documented badge and keep the peck's pre-upgrade done badge.
+  const home = path.join(server.dir, 'roost-asking');
+  const fixture = path.join(home, 'status.json');
+  const status = await server.status();
+  status.panes.find((pane) => pane.id === asking.pane)!.state = 'asking';
+  expect(status.panes.find((pane) => pane.id === peck.pane)?.state).toBe('done');
+  mkdirSync(path.join(home, 'bin'), { recursive: true });
+  writeFileSync(fixture, JSON.stringify(status));
+  writeFileSync(path.join(home, 'VERSION'), '0.19.0\n');
+  writeFileSync(path.join(home, 'bin', 'roost'), `#!/bin/sh
+if [ "$1" = status ] && [ "$2" = --json ]; then
+  exec cat ${shq(fixture)}
+fi
+export ROOST_HOME=${shq(server.roostHome)}
+exec ${shq(path.join(server.roostHome, 'bin', 'roost'))} "$@"
+`, { mode: 0o755 });
+
+  const native = await startBoard(server, { ...env, ROOST_HOME: home });
+  try {
+    const page = await openOn(browser, native);
+    try {
+      await page.goto(native.url);
+      const waiting = cardIn(page, 'Waiting', 'asking-status-agent');
+      await expectShown(waiting);
+      await expect(waiting).toHaveAttribute('data-chip', 'waiting');
+
+      const olderPeck = cardIn(page, 'Waiting', 'done-peck-agent');
+      await olderPeck.scrollIntoViewIfNeeded();
+      await expectShown(olderPeck.getByText('Q1 · How many retries', { exact: true }));
+      await expect(olderPeck).toHaveAttribute('data-chip', 'waiting');
+
+      // A finished turn without a question is the planted control.
+      const control = cardIn(page, 'Done', 'finished-status-agent');
+      await control.scrollIntoViewIfNeeded();
+      await expectShown(control);
+      await expect(expectShown(cardIn(page, 'Waiting', 'finished-status-agent'), { timeout: 1_000 })).rejects.toThrow();
+
+      await page.goto(`${native.url}/graph`);
+      const graph = page.getByRole('group', { name: 'Agents grouped by session' });
+      await expectShown(graph.getByRole('button', { name: /^asking-status-agent, Waiting,/ }));
+    } finally {
+      await page.context().close();
+    }
+  } finally {
+    await native.stop();
+  }
 });
 
 test('planted control, must fail the check: the columns are hidden', async ({ browser }) => {

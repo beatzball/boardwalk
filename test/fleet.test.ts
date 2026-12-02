@@ -584,6 +584,13 @@ for (const [id, [b, e, g, pid]] of Object.entries(panes)) {
 }
 
 describe('the reader', () => {
+  it('reads an asking status', async () => {
+    const s = standIns();
+    s.roost('status.out', fixture('status-asking.json'));
+    expect((await createFleetReader({ env: s.env() }).read()).panes).toMatchObject([{ id: '%1', state: 'asking' }]);
+    expect(isKnownState('asking')).toBe(true);
+  });
+
   it('joins status, pane options and outside sessions into one snapshot', async () => {
     const s = standIns();
     s.claude(

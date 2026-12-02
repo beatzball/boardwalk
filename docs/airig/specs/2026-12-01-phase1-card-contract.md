@@ -20,8 +20,9 @@ the live feed carries.
   numbered per pane as `roost send` numbers them.
 - **unknown**: the sources were read and none gave an answer. The board says
   "unknown" and why. It never shows unknown as idle or done.
-- **badge**: roost's state for a pane (`working`, `blocked`, `done`, `idle`,
-  `error`), set by the harness's hooks. roost's `state-badges.md` has them.
+- **badge**: roost's state for a pane (`working`, `blocked`, `asking`,
+  `done`, `idle`, `error`), set by the harness's hooks. roost's
+  `state-badges.md` has them.
 - **hook**: a command the harness runs at an event, such as a prompt or the
   end of a turn. roost's hooks set the badge.
 - **held**: roost keeps a Claude Code pane `working` after its turn ends,
@@ -63,7 +64,7 @@ kept below each, for the record.
 | # | Question | Answer | Agreed |
 |---|---|---|---|
 | D1 | What is a card keyed on? | The stable pane ID (`roost_id`). The session id is a field of the card (section 4) | A, 2026-12-01 |
-| D2 | What does WAITING mean? | The turn is over and the reply ends on a question to you (section 7) | A, 2026-12-01; question test changed 2026-12-02 (#28), and a peck rule added 2026-12-02 (#73) |
+| D2 | What does WAITING mean? | roost reports `asking`, or it reports `done` and the reply passes the question test (section 7) | A, 2026-12-01, question test changed 2026-12-02 (#28), peck rule added 2026-12-02 (#73), and native `asking` support added 2026-12-02 (#80) |
 | D3 | Where does a card go when no source can tell its state? | IDLE, with a grey "unknown" chip, never the idle chip (section 7) | A, 2026-12-01 |
 | D4 | What does one line of the live feed carry? | One snapshot when the stream opens, then one line per changed card (section 10) | A, 2026-12-01 |
 | D5 | The 300 ms target | First paint from the server's model in 300 ms; a change on screen within 1 s of the agent's hook (section 9) | A, 2026-12-01 |
@@ -80,8 +81,8 @@ A peck ends on its fixed closing line, which has no `?`, so an agent that
 waited on its owner's answers was in DONE. In the 250 newest Claude Code
 transcripts, 14 of 1954 finished turns end on that line, and the question
 mark rule found none of them (`docs/findings.md`, "Transcripts"). The peck
-rule (section 7) puts them in WAITING. Part 2 of #73 waits for roost: a pane
-state `asking` for the same case (section 11).
+rule (section 7) puts them in WAITING. Part 2 of #73 uses roost's `asking`
+badge when available (#80, section 11).
 
 **D6 was decided by the owner on 2026-12-02** (#64). Row 1 first put a
 pane that closed while it worked in ATTENTION. A pane that is gone cannot
@@ -354,9 +355,10 @@ Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
   this column is always empty and is not drawn. ATTENTION wins over PINNED;
   PINNED wins over every other column.
 - **IDLE**: nothing is happening and nothing is new.
-- **WAITING** (D2): the turn is over and the reply ends on a question to
-  you. A question in a dialog (Claude Code's question tool) is an open
-  dialog, so it is in ATTENTION.
+- **WAITING** (D2): roost reports `asking`, or it reports `done` and the
+  reply passes the question test.
+  A question in a dialog (Claude Code's question tool) is an open dialog,
+  so it is in ATTENTION.
 - **WORKING**: a turn is running. That includes a held pane, and a dialog
   that `roost answer` answered while its tool runs.
 - **DONE**: the turn ended under 30 minutes ago, or you have not read it yet,
@@ -368,10 +370,12 @@ Six columns, left to right: ATTENTION, PINNED, IDLE, WAITING, WORKING, DONE.
   review, or review state unknown). The last is **Ended unexpectedly**: the
   cards of row 1 (D6). An empty group is not drawn.
 
-**The question test** (row 11; changed 2026-12-02 by the user's decision
-on #28, and a second rule added 2026-12-02 by #73). Take the card's end of
-last reply, from whichever source section 5 gives it, so every harness can
-be WAITING. The reply ends on a question when either rule finds a line.
+**The question test** (row 11, changed 2026-12-02 by #28 and #73) extracts
+the question line from the transcript or roost's recorded reply, in the
+order in section 5. For an `asking` pane the line is optional. If neither
+rule finds one, the card still shows the end of the reply as usual. Either
+rule can also put a `done` pane in WAITING. A live roost upgrade can leave
+the `done` badge on panes whose last turn ended before the upgrade.
 
 The question mark rule, in order:
 
@@ -413,8 +417,8 @@ rule on real replies, and #73 the peck rule (`docs/findings.md`,
 The board reads the rows from the top. The first row that matches decides.
 Each row is one unit test in #7.
 
-The states the board knows are `working`, `blocked`, `done`, `idle`, `error`
-and `null`. Any other value falls to row 18.
+The states the board knows are `working`, `blocked`, `asking`, `done`,
+`idle`, `error` and `null`. Any other value falls to row 18.
 
 Inputs: the roost `state`; `dialog` and `dialog.answered`; the held value
 from `@roost-background`; whether the pane's `command` is a shell; which
@@ -435,7 +439,7 @@ it cannot tell); the reply's question test; the age of `since`; unread.
 | 8 | `state` is `blocked`, `dialog.answered` is set | WORKING | working | "answered <action>; the tool is running" |
 | 9 | `state` is `working`, and the pane is held | WORKING | background | "N background tasks", or "background work" when there is no count |
 | 10 | `state` is `working` | WORKING | working | |
-| 11 | `state` is `done`, and the reply ends on a question | WAITING | waiting | the question line the test found; for a peck, its first question |
+| 11 | `state` is `asking`, or `state` is `done` and the reply passes the question test | WAITING | waiting | the question line if the test found one, or the peck's first question |
 | 12 | `state` is `done`, and `since` is under 30 minutes old or the card is unread | DONE | done | review state (section 6) |
 | 13 | `state` is `done` | IDLE | idle | "done <age> ago" |
 | 14 | `state` is `idle` | IDLE | idle | |
@@ -462,7 +466,7 @@ Notes on the rows:
   same rule as `unknown`. The card says whether the server stopped, the
   pane program exited, or roost could not report the cause.
 - **Any other `closed` event** removes the card. This includes closes
-  from `done`, `idle` or `null`, and `exited` from `working`.
+  from `asking`, `done`, `idle` or `null`, and `exited` from `working`.
 - **Row 2** (changed 2026-12-02 by #93). A shell in the pane does not prove
   the agent left. tmux names a pane after the leader of its terminal's
   foreground process group, so a harness that runs a shell command in the
@@ -764,12 +768,14 @@ None blocks Phase 1. Each would let the board drop a fallback or a gap.
   pane's identity or badge.
 - roost#227 (opencode 2's question reads working), roost#152 (opencode's
   server API), roost#76 (a fresh pane is not listed before its first turn).
-- A pane state for a turn that ended on a question to the owner. roost is
-  adding `asking` (#73, part 2), with `reason` `peck`, `question` or `ask` on
-  its `state` event line. Once it ships, the board maps `asking` to WAITING,
-  takes roost's state first, and keeps its own question test only for an
-  older roost. Until then an unknown state falls to row 18, so the mapping
-  must land with or before that roost release.
+- roost 0.19.0 adds the `asking` badge (roost#365). The board maps
+  `asking` from `status --json` or a state event's `to` field to WAITING
+  with the `waiting` chip on the board and the fleet graph (#80). A
+  subsequent state event with `from: "asking"` takes the card to the new
+  state. For an event to `asking`, `reason` is the rule that matched
+  (`peck`, `question` or `ask`). The question text comes from the reply.
+  `read --json` uses the existing reply format. The #80 fixtures follow
+  the documented schema and will be recorded once 0.19.0 is released.
 
 ## 12. How this is checked
 

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { Card } from '../board/card.js';
 import { DIED_FOR_MS, FleetModel } from '../server/board/model.js';
 import { parseEvent } from '../server/fleet/events.js';
-import { event, options, recordedEvents, recordedPane, recordedPanes, snapshot } from './lib/fleet-facts.js';
+import { event, options, recordedEvents, recordedPane, recordedPanes, snapshot, summaryOf } from './lib/fleet-facts.js';
 
 const NOW = 1_796_183_200_000;
 const HOME = '/tmp/bw-0123456789ab-Fixture';
@@ -182,6 +182,53 @@ describe('applying an event line (section 9)', () => {
     const model = modelOf('%1');
     model.applyEvent(event({ pane: '%1', to: 'working' }), NOW);
     expect(model.applyEvent(event({ pane: '%1', to: 'done', server: '1796199999-1' }), NOW).newServer).toBe(true);
+  });
+});
+
+describe("roost's asking badge (#80)", () => {
+  const [asking] = recordedPanes('status-asking.json');
+  const lines = recordedEvents('events-asking.ndjson');
+
+  it('shows an asking status without reply text, then uses the transcript when available', async () => {
+    const model = new FleetModel(HOME);
+    model.applySnapshot(snapshot([asking!]));
+    expect(only(model)).toMatchObject({ column: 'waiting', chip: 'waiting', reason: null });
+
+    const f = model.factsOf(asking!.id)!;
+    f.summary = await summaryOf('claude-turn-question.jsonl', lines[0]!.ts);
+    expect(only(model).reason).toBe('Should I open a pull request?');
+  });
+
+  it('keeps a done peck waiting when roost also reports an asking pane', async () => {
+    const model = new FleetModel(HOME);
+    const done = recordedPane('%3');
+    model.applySnapshot(snapshot([asking!, done]));
+    model.factsOf(done.id)!.summary = await summaryOf('claude-turn-peck.jsonl', lines[0]!.ts);
+    expect(byKey(model.cards(NOW))[done.roostId!]).toMatchObject({
+      column: 'waiting',
+      chip: 'waiting',
+      reason: '**Q1 · How many retries**',
+    });
+  });
+
+  it('follows asking transitions and removes a closed asking pane', async () => {
+    const model = modelOf('%1');
+    model.factsOf('%1')!.summary = await summaryOf('claude-turn-question.jsonl', lines[0]!.ts);
+
+    const expectedChips = ['waiting', 'working', 'waiting', 'waiting', 'waiting'];
+    for (const [index, chip] of expectedChips.entries()) {
+      model.applyEvent(lines[index]!, NOW);
+      expect(only(model)).toMatchObject({
+        chip,
+        reason: chip === 'waiting' ? 'Should I open a pull request?' : null,
+      });
+    }
+    model.applyEvent(lines.at(-1)!, NOW);
+    expect(model.cards(NOW)).toEqual([]);
+
+    const restarted = new FleetModel(HOME);
+    restarted.applyLog(lines, NOW);
+    expect(restarted.cards(NOW)).toEqual([]);
   });
 });
 

@@ -544,7 +544,7 @@ export class FleetSource implements CardSource {
   private async readReplies(gen: number): Promise<boolean> {
     const due: PaneFacts[] = [];
     for (const f of this.model.facts()) {
-      if (f.state !== 'done' || readsTranscript(harnessOf(f.pane))) continue;
+      if ((f.state !== 'done' && f.state !== 'asking') || readsTranscript(harnessOf(f.pane))) continue;
       const turnEnd = `${f.since ?? ''}:${f.turn ?? ''}`;
       if (this.replyFor.get(f.pane.id) === turnEnd) continue;
       this.replyFor.set(f.pane.id, turnEnd);

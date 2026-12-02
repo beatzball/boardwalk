@@ -30,7 +30,7 @@
  */
 
 /** The states the board knows (spec section 7). Any other value is unknown, not an error. */
-export type KnownState = 'working' | 'blocked' | 'done' | 'idle' | 'error';
+export type KnownState = 'working' | 'blocked' | 'asking' | 'done' | 'idle' | 'error';
 
 /**
  * A warning on a result (spec section 10). The page shows `text` for a code
@@ -208,7 +208,7 @@ export interface RoostEvent {
   from: string | null;
   to: string | null;
   turn: number | null;
-  /** What a dialog asks, why a pane is in error, or how it closed (roost 0.18.0). */
+  /** The dialog text, error reason, asking rule (question, peck or ask), or how the pane closed. */
   reason: string;
   cursor: string;
 }

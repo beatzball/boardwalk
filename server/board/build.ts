@@ -165,7 +165,9 @@ export function place(f: PaneFacts, nowMs: number): Place {
     if (f.background !== null) return row(9, 'working', 'background', backgroundText(f.background));
     return row(10, 'working', 'working', null);
   }
+  if (state === 'asking') return row(11, 'waiting', 'waiting', questionOf(f, harness));
   if (state === 'done') {
+    // A roost upgrade can leave earlier question turns badged as done.
     const question = questionOf(f, harness);
     if (question !== null) return row(11, 'waiting', 'waiting', question);
     if (f.since !== null && nowMs / 1000 - f.since < DONE_FOR_S) return row(12, 'done', 'done', null, 'done');
