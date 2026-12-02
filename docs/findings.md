@@ -329,3 +329,33 @@ Median of five runs after one to warm the file cache, load average about 6:
 | Claude Code, prompt 20 MB back (past the cap: prompt unknown) | 24.8 ms |
 
 The test fails above 50 ms for the two 200 MB files.
+
+## The fleet reader (issue #4)
+
+Measured 2026-12-01 on roost 0.15.1, tmux 3.6 and Claude Code 2.1.334, on
+macOS 26.3. Read-only: `claude agents --help`, `claude agents --json`
+(field names and counts only, no content printed), and `roost status
+--json` on a throwaway server.
+
+- **`claude agents --json --all` exists**, and is not what the board wants.
+  The help says `--all` "also include[s] completed background sessions":
+  sessions that have ended. The reader runs `claude agents --json`, as the
+  card spec says (sections 2, 3 and 9). On the dev machine both printed the
+  same 55 sessions, since no background session had completed.
+- **A background session has no `status`.** Of the 55, the one with `kind:
+  "background"` had `id`, `sessionId`, `cwd`, `kind`, `startedAt` and
+  `state` (`blocked`), and no `pid`, `name` or `status`. The 54 interactive
+  ones had `status` (`idle` or `busy`), `pid` and `name`, and no `state`.
+- **`startedAt` is epoch milliseconds** (13 digits). The reader turns it
+  into seconds, the unit of every other time on a card.
+- **`claude agents --json` took 0.15 s** of wall time once, against the
+  0.6 s measured above on 2.1.333 with the machine heavily loaded.
+- **A roost pane carries `ROOST_HOME` and `ROOST_SOCKET`, but not
+  `ROOST_SOCKET_FLAG`.** roost exports the flag only to an extension that
+  declares `needs: ["fleet"]`. So a board started by hand inside a pane does
+  not find roost from what the pane carries; the reader says so in a
+  `roost-unset` warning rather than derive the flag (README, "Reading your
+  fleet from a checkout").
+- **`roost status --json` with no server** exits 0 and prints `"running":
+  false` with both lists empty, and writes nothing. The reader shows it as
+  `roost-down` (`test/fixtures/roost/status-not-running.json`).

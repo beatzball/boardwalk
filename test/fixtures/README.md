@@ -24,6 +24,25 @@ The `claude/` and `codex/` folders beside them are the transcript summary's
 (issue #5), read by `test/transcript*.test.ts`; `docs/findings.md` says how
 their shapes were measured.
 
+## `roost/`
+
+What roost 0.15.1 printed on a throwaway server (test/lib) with fake agents
+in eight panes: a plain shell, then agents working, blocked on a permission
+dialog, done, held by two background tasks, failed on an API error, gone
+with a shell left behind while working, and a program roost knows nothing
+about. The temp folder is replaced with `/tmp/bw-0123456789ab-Fixture` and
+the run token with `0123456789ab`. The fleet reader's unit tests
+(`test/fleet.test.ts`, issue #4) read them.
+
+| file | what |
+|---|---|
+| `status-fleet.json` | `roost status --json`, as printed |
+| `events.ndjson` | `roost events`, as printed |
+| `read-done.json` | `roost read --json` for the done pane |
+| `status-not-running.json` | `roost status --json` on a socket with no server |
+| `status-new-fields.json` | `status-fleet.json` with fields roost has never printed (at the top, on a pane, in a dialog) and a state the board does not know |
+| `status-no-identity.json` | written by hand: a document without the fields roost added after its first `status --json` (the identity fields, the stable ID, the worktree) |
+
 ## `hooks/`
 
 Payloads for roost's Claude Code hook script, which the fake agent runs with

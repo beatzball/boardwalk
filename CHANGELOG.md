@@ -22,5 +22,10 @@ the conventions the code will follow.
   (name, directory, branch, last prompt and reply, context use, turn state,
   the tool call it waits on, queued prompts, API errors), and the
   conversation a page at a time. It reads only the end of a large file.
+- A fleet reader (#4): the one place the board asks roost what is in the
+  fleet. It reads `roost status --json`, the pane options, `roost events`
+  and `roost read --json`, and the Claude Code sessions outside roost. A
+  missing roost, a missing `claude` or a slow call is a warning, never an
+  error page. It only reads.
 - The question test now counts a reply that asks its question and then
   lists the answers, or adds a note in brackets (#28).

@@ -66,6 +66,20 @@ Both servers listen on `127.0.0.1` only. The built server refuses to start
 without a loopback host, so start it with `npm run preview` or set
 `NITRO_HOST=127.0.0.1`.
 
+### Reading your fleet from a checkout
+
+The board reads roost through the three variables roost hands an extension:
+`ROOST_HOME`, `ROOST_SOCKET` and `ROOST_SOCKET_FLAG` (`-L` for a socket name,
+`-S` for a path). It never guesses them: a guess at the socket can reach your
+own tmux. A run from a checkout does not get all three: a roost pane carries
+the first two, but not the flag. So set all three yourself:
+
+```sh
+ROOST_HOME=/path/to/roost ROOST_SOCKET=roost ROOST_SOCKET_FLAG=-L npm run dev
+```
+
+Without them the board reads nothing and shows why.
+
 ### The request gate
 
 Every request, static files included, passes one gate first
