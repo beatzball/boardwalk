@@ -34,6 +34,12 @@ export type EventLine = { kind: 'event'; event: RoostEvent } | { kind: 'unused';
 
 /** Read one line. `null` for a line this board cannot read. */
 export function readEventLine(line: string): EventLine | null {
+  return readLine(line);
+}
+
+export type PaneLessFanout = Omit<RoostEvent, 'pane'> & { pane: null };
+
+function readLine(line: string, onFanout?: (event: PaneLessFanout) => void): EventLine | null {
   let doc: unknown;
   try {
     doc = JSON.parse(line);
@@ -46,27 +52,23 @@ export function readEventLine(line: string): EventLine | null {
   const event = str(doc.event);
   const cursor = str(doc.cursor);
   if (ts === null || !server || !event || !cursor) return null;
-  // `null`, not missing: roost writes the key on every line, and a null pane
-  // only on a `fanout-*` line. Anything else without a pane stays unreadable.
-  if (doc.pane === null && event.startsWith('fanout-')) return { kind: 'unused', cursor };
-  const pane = str(doc.pane);
-  if (!pane) return null;
-  return {
-    kind: 'event',
-    event: {
-      ts,
-      server,
-      pane,
-      window: str(doc.window),
-      sessionId: str(doc.session_id),
-      event,
-      from: str(doc.from),
-      to: str(doc.to),
-      turn: int(doc.turn),
-      reason: str(doc.reason) ?? '',
-      cursor,
-    },
+  const fields = {
+    ts, server, event, cursor,
+    window: str(doc.window),
+    sessionId: str(doc.session_id),
+    from: str(doc.from),
+    to: str(doc.to),
+    turn: int(doc.turn),
+    reason: str(doc.reason) ?? '',
   };
+  // The graph opts into these lifecycle lines. The board still sees only
+  // the cursor and never applies the line to a card.
+  if (doc.pane === null && event.startsWith('fanout-')) {
+    onFanout?.({ ...fields, pane: null });
+    return { kind: 'unused', cursor };
+  }
+  const pane = str(doc.pane);
+  return pane ? { kind: 'event', event: { ...fields, pane } } : null;
 }
 
 /** One line as an event, or `null` for a line that is not one: unreadable, or unused. */
@@ -116,7 +118,7 @@ export function endWarnings(end: EventsEnd, detail: string): FleetWarning[] {
 }
 
 /** Read the whole log once, or what came after `since` (spec section 9, step 1). */
-export async function readEventLog(target: RoostTarget, since?: string | null, timeouts: Timeouts = TIMEOUTS): Promise<EventLog> {
+export async function readEventLog(target: RoostTarget, since?: string | null, timeouts: Timeouts = TIMEOUTS, onFanout?: (event: PaneLessFanout) => void): Promise<EventLog> {
   const r = await runChild(target.roost, eventsArgs(since, false), { env: target.env, timeoutMs: timeouts.events });
   if (r.outcome !== 'ok') {
     const end = r.outcome === 'exit' ? endOf(r.code, r.stderr) : 'failed';
@@ -127,7 +129,7 @@ export async function readEventLog(target: RoostTarget, since?: string | null, t
   let cursor: string | null = null;
   for (const line of r.stdout.split('\n')) {
     if (!line.trim()) continue;
-    const read = readEventLine(line);
+    const read = readLine(line, onFanout);
     if (!read) {
       skipped += 1;
     } else if (read.kind === 'event') {
@@ -154,6 +156,7 @@ export interface FollowOptions {
    * only its cursor, so the caller's cursor moves past it. No warning.
    */
   onUnused?: (cursor: string) => void;
+  onFanout?: (event: PaneLessFanout) => void;
   /** A line that could not be read; the follow goes on. */
   onSkip?: (line: string) => void;
   /** Called once, when the follow ends for any reason. */
@@ -203,7 +206,7 @@ export function followEvents(target: RoostTarget, opts: FollowOptions): Follow {
       const line = partial.slice(0, nl);
       partial = partial.slice(nl + 1);
       if (!line.trim()) continue;
-      const read = readEventLine(line);
+      const read = readLine(line, opts.onFanout);
       if (!read) opts.onSkip?.(line);
       else if (read.kind === 'event') opts.onLine(read.event);
       else opts.onUnused?.(read.cursor);

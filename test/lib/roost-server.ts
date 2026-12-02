@@ -227,6 +227,8 @@ function sandboxEnv(dir: string, roostHome: string, socket: string): NodeJS.Proc
 }
 
 export interface SpawnAgentOptions {
+  /** Consume submitted terminal prompts and start a turn. */
+  acceptPrompts?: boolean;
   /** The window name, and the agent's folder name. Letters, digits, `-`. */
   name: string;
   /** What `roost identify` says. Default `claude`. */
@@ -331,6 +333,7 @@ export class RoostServer {
         cwd,
         harness,
         transcript,
+        acceptPrompts: opts.acceptPrompts,
       }),
     );
     writeFileSync(path.join(agentDir, 'commands'), '');
