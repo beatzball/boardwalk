@@ -10,11 +10,11 @@
  * How roost's newest read is used:
  *
  * - `source` `reply` or `record` with `stale: false` is the reply. It takes
- *   the place of the transcript's last message from the agent only when
- *   that message comes after the last prompt and has the same words (roost's
- *   copy is whole). Otherwise it is added at the end: a harness whose
- *   transcript the board does not read, or a transcript that is behind,
- *   whose last message is an earlier turn's reply and stays;
+ *   the place of the transcript's message with the same words (roost's copy
+ *   is whole), and is added as the newest message only when it is newer than
+ *   the transcript's last prompt (`withRoostReply` has the rules). One older
+ *   than that, whose words are not on the page, is shown apart, as an
+ *   earlier turn's reply (#84);
  * - `stale: true` is an earlier turn's reply on a pane that is busy now, and
  *   `source: "screen"` is the screen. Each is shown apart, labelled, as
  *   text, never as the reply.
@@ -116,14 +116,56 @@ export function sameReply(m: ChatMessage, recorded: string): boolean {
 }
 
 /**
- * The conversation with roost's reply in it. It takes the place of the
- * agent's last message after the last prompt only when that message is the
- * same reply. Otherwise it goes at the end, and the message stays: roost can
- * record a turn's reply before the harness has written the turn to its
- * transcript, and then the transcript's last message is an earlier turn's
- * reply, or the agent's words from earlier in this turn.
+ * Is roost's reply newer than the transcript's last prompt? `since` is when
+ * the pane's badge last changed (the card's `since`, epoch seconds). roost
+ * records a turn's reply in the hook that ends the turn and changes the
+ * badge, so the badge changed at or after the reply. A badge that last
+ * changed before the prompt means the reply came before it too: an earlier
+ * turn's. One that changed at or after it is taken as the reply to that
+ * prompt or a later one: roost keeps a reply for every turn that ends with
+ * words, a turn typed into the pane as much as one started with `roost send`
+ * (test/integration/roost-typed-turn.test.ts). `null` when either time is
+ * unknown.
  */
-export function withRoostReply(chats: readonly ChatMessage[], r: ReplyRead, render: DetailDeps['render']): DetailMessage[] {
+function afterLastPrompt(chats: readonly ChatMessage[], lastPrompt: number, since: number | null): boolean | null {
+  if (lastPrompt < 0) return true;
+  const at = chats[lastPrompt]!.at;
+  if (at === null || since === null) return null;
+  return since >= at;
+}
+
+/** Where roost's reply goes: among the messages, or apart. */
+export interface WithRoostReply {
+  messages: DetailMessage[];
+  /** roost's reply, shown apart as an earlier turn's, when it has no place among the messages. */
+  other: OtherRead | null;
+}
+
+/**
+ * The conversation with roost's reply in it, never shown as newer than it
+ * is (#84). In order:
+ *
+ * 1. the same words as the agent's last message after the last prompt: it
+ *    takes that message's place;
+ * 2. the transcript has no reply after its last prompt yet, and roost's
+ *    reply is not older than that prompt: it goes at the end. roost can
+ *    record a turn's reply before the harness has written it to its
+ *    transcript;
+ * 3. the same words as an earlier message of the agent's: it takes the
+ *    newest such message's place, where the transcript has it. It is that
+ *    older reply, not a new one;
+ * 4. newer than the last prompt (`since`): it goes at the end. A turn the
+ *    transcript has not written yet, or words the two copies give each their
+ *    own way;
+ * 5. otherwise it is older than the transcript's last turn, and its words
+ *    are not on this page: it is shown apart, as an earlier turn's reply.
+ */
+export function withRoostReply(
+  chats: readonly ChatMessage[],
+  r: ReplyRead,
+  render: DetailDeps['render'],
+  since: number | null,
+): WithRoostReply {
   const messages = chats.map((m) => fromChat(m, render));
   let lastPrompt = -1;
   let lastAgent = -1;
@@ -131,12 +173,21 @@ export function withRoostReply(chats: readonly ChatMessage[], r: ReplyRead, rend
     if (m.role === 'user') lastPrompt = i;
     if (m.role === 'assistant') lastAgent = i;
   });
-  if (lastAgent > lastPrompt && sameReply(chats[lastAgent]!, r.text)) {
-    const was = messages[lastAgent]!;
-    messages[lastAgent] = fromRoost(r, was.id, was.at, render);
-    return messages;
+  const inPlace = (i: number): WithRoostReply => {
+    const was = messages[i]!;
+    messages[i] = fromRoost(r, was.id, was.at, render);
+    return { messages, other: null };
+  };
+  const atEnd = (): WithRoostReply => ({ messages: [...messages, fromRoost(r, `r${r.turn ?? ''}`, null, render)], other: null });
+
+  if (lastAgent > lastPrompt && sameReply(chats[lastAgent]!, r.text)) return inPlace(lastAgent);
+  const after = afterLastPrompt(chats, lastPrompt, since);
+  if (lastAgent < lastPrompt && after !== false) return atEnd();
+  for (let i = lastAgent; i >= 0; i--) {
+    if (chats[i]!.role === 'assistant' && sameReply(chats[i]!, r.text)) return inPlace(i);
   }
-  return [...messages, fromRoost(r, `r${r.turn ?? ''}`, null, render)];
+  if (after === true) return atEnd();
+  return { messages, other: { kind: 'stale', text: firstChars(r.text, MESSAGE_CHARS), turn: r.turn, state: r.state } };
 }
 
 function otherOf(r: ReplyRead): OtherRead | null {
@@ -201,7 +252,7 @@ export async function readCardDetail(source: CardSource, key: string, model: str
   let messages: DetailMessage[] | null = null;
   let other: OtherRead | null = null;
   if (read && read.ok) {
-    if (isCurrentReply(read.reply)) messages = withRoostReply(chats, read.reply, deps.render);
+    if (isCurrentReply(read.reply)) ({ messages, other } = withRoostReply(chats, read.reply, deps.render, target.card.since));
     else other = otherOf(read.reply);
   } else if (read && !read.ok) {
     warnings.push(...read.warnings.map((w) => ({ code: w.code, text: w.text })));

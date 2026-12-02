@@ -11,11 +11,12 @@
  * - the conversation, oldest first, from the harness's transcript
  *   (server/transcript/conversation.ts): prompts, the agent's words, `!`
  *   commands and API errors. A page of up to 100 messages, with a cursor for
- *   the page before it;
+ *   the page before it. The page draws it newest first (#88);
  * - the newest reply from `roost read --json`, which wins over the
  *   transcript's copy: it is the harness's own last message, whole. Only a
- *   read with `source` `reply` or `record` and `stale: false` is a reply.
- *   A stale read and the screen are shown apart, as what they are.
+ *   read with `source` `reply` or `record` and `stale: false` is a reply,
+ *   and it is never placed as newer than it is (#84). A stale read and the
+ *   screen are shown apart, as what they are.
  *
  * The agent's words arrive as HTML that the server rendered from Markdown
  * with raw HTML escaped (server/board/markdown.ts). Everything else arrives
@@ -60,8 +61,9 @@ export interface DetailMessage {
 
 /**
  * roost's newest read when it is not a current reply, shown apart and
- * labelled, never as the reply: `stale` is a reply from an earlier turn on a
- * pane that is busy now; `screen` is what the pane's screen shows.
+ * labelled, never as the reply: `stale` is a reply from an earlier turn, on
+ * a pane that is busy now or older than the transcript's last prompt;
+ * `screen` is what the pane's screen shows.
  */
 export interface OtherRead {
   kind: 'stale' | 'screen';
@@ -97,7 +99,7 @@ export interface CardDetail {
    * an offset in one means nothing in the other.
    */
   conversation: string | null;
-  /** Oldest first. */
+  /** Oldest first, as the transcript has them; the page draws them newest first. */
   messages: DetailMessage[];
   /** Pass to the earlier-page read for the messages before these; `null` at the start. */
   before: number | null;

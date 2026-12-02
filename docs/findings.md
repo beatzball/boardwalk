@@ -466,3 +466,32 @@ day:
   as `slee`; with `-ww` it showed whole. macOS `ps` did not cut a piped
   line at `COLUMNS=8`, and takes `-ww` too. The board runs
   `ps -ww -A -o pid=,ppid=,comm=`.
+
+## roost's kept reply for a turn typed into the pane (issue #84)
+
+Measured 2026-12-02 on roost 0.17.0 and tmux 3.6, macOS 26.3, on a
+throwaway roost server (`test/integration/roost-typed-turn.test.ts`). A
+fake agent in the pane ran roost's own hook script as Claude Code runs it:
+`roost-agent-state working --prompt-hook` for the prompt, and
+`roost-agent-state done --stop-hook` with `last_assistant_message` for the
+reply. A typed turn is these two hooks and nothing else; a `roost send`
+turn is the same two hooks after `send` pastes the text.
+
+- **roost keeps a reply for every turn that ends with words, typed or
+  sent.** Three turns, typed, sent, typed, were kept as turns 1, 2 and 3,
+  one sequence. `roost read --json` gave each, `stale: false`, as its turn
+  ended, and `roost read --json --turn 1` still gave the first.
+- **Only `sent_by` tells them apart**: `null` for a typed turn, the
+  `--from` label for a sent one.
+- **While the next typed turn runs, the reply reads `stale: true`**, with
+  the earlier turn's number, until that turn's Stop records its own.
+
+So roost's current reply is the newest turn's on a real fleet, and the card
+detail's merge (`withRoostReply`, server/board/detail.ts) places it as the
+newest only when it is newer than the transcript's last prompt. It goes out
+of step with the transcript only when a turn ends with no reply recorded
+and the badge set by a plain `roost state done`, as a test can do; roost's
+Stop hook records or clears the reply as each turn ends. roost's code says
+the same: `scripts/roost-agent-state`, in its Stop branch, appends a kept
+turn for each reply, and nothing there asks how the turn began.
+
