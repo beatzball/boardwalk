@@ -36,6 +36,7 @@ import {
   reviewView,
   subagentsText,
 } from '../board/display.js';
+import { harnessBadge } from './tokens.js';
 
 const CHECK_MARK = { pass: '✓', fail: '✕', pending: '•' } as const;
 
@@ -72,6 +73,7 @@ export function cardView(card: Card, now: number, search = ''): TemplateResult {
   return html`
     <article class=${card.origin === 'outside' ? 'card outside' : 'card'} aria-labelledby=${id} data-chip=${card.chip} ?data-lit=${card.column === 'attention'}>
       <header>
+        ${harnessBadge(card.harness)}
         <h3 id=${id}>
           ${card.unread ? html`<span class="unread" aria-hidden="true"></span><span class="vh">Unread: </span>` : nothing}<a
             class="sensitive"
@@ -188,6 +190,11 @@ export const cardStyles = css`
     display: flex;
     align-items: baseline;
     gap: var(--bw-space-2);
+  }
+  /* An outside session keeps its greyed look, badge too. Grey keeps the
+     colour's lightness, so the monogram keeps its contrast. */
+  .card.outside .badge {
+    filter: grayscale(1);
   }
   .card h3 {
     flex: 1;

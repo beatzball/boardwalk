@@ -5,7 +5,8 @@
  * draws; add the pair here when a component draws a new one.
  */
 import { describe, expect, it } from 'vitest';
-import { stateStyles, tokens } from '../components/tokens.js';
+import { HARNESS_MARK, MARK_TITLE, badgeKey, badgeStyles, stateStyles, tokens } from '../components/tokens.js';
+import { harnessText } from '../board/display.js';
 
 type Theme = Record<string, string>;
 
@@ -45,6 +46,10 @@ const TEXT: Array<[string, string]> = [
   ['ink', 'prompt-bg'], ['working', 'prompt-bg'], ['muted', 'prompt-bg'],
   ['ink', 'sunk'], ['muted', 'sunk'], ['waiting', 'sunk'], ['done', 'sunk'],
   ['needs-you', 'sunk'], ['working', 'sunk'], ['failed', 'sunk'],
+  // The harness badges' monograms (issue #89).
+  ['harness-claude-on', 'harness-claude'], ['harness-codex-on', 'harness-codex'],
+  ['harness-copilot-on', 'harness-copilot'], ['harness-opencode-on', 'harness-opencode'],
+  ['harness-pi-on', 'harness-pi'],
 ];
 
 /** Focus rings: [ring, what it is drawn on]. A lit card's ring is its ink. */
@@ -77,5 +82,38 @@ describe('the colours in components/tokens.ts', () => {
     expect(css).toMatch(/\[data-lit\] a:focus-visible, \[data-lit\] button:focus-visible \{ outline-color: var\(--ink\); \}/);
     // The planted control for the check above: the blue would fail it.
     expect(contrast(both.dark['focus']!, both.dark['lit-needs-you']!)).toBeLessThan(3);
+  });
+});
+
+describe('the harness badges (issue #89)', () => {
+  it('has a mark for each harness roost knows, and a neutral one for the rest', () => {
+    for (const h of ['claude', 'codex', 'copilot', 'opencode', 'pi']) expect(badgeKey(h)).toBe(h);
+    expect(badgeKey(null)).toBe('unknown');
+    expect(badgeKey('')).toBe('unknown');
+    expect(badgeKey('aider')).toBe('unknown');
+    // Not a key from the object's prototype.
+    expect(badgeKey('toString')).toBe('unknown');
+  });
+
+  it('gives every badge different letters, so colour is not the only difference', () => {
+    const marks = Object.values(HARNESS_MARK);
+    expect(new Set(marks.map((m) => m.toLowerCase())).size).toBe(marks.length);
+  });
+
+  it("gives each SVG badge a tooltip that says the harness's name, with no value inside <title>", () => {
+    expect(Object.keys(MARK_TITLE).sort()).toEqual(Object.keys(HARNESS_MARK).sort());
+    for (const [key, title] of Object.entries(MARK_TITLE)) {
+      // One string, no value: Lit cannot fill a value inside <title>.
+      expect(title.strings).toHaveLength(1);
+      expect(title.strings[0]).toBe(`<title>${harnessText(key === 'unknown' ? null : key)}</title>`);
+    }
+  });
+
+  it('colours every known badge, and leaves the unknown one neutral', () => {
+    const css = badgeStyles.cssText;
+    for (const key of Object.keys(HARNESS_MARK).filter((k) => k !== 'unknown')) {
+      expect(css).toContain(`[data-harness='${key}'] { --badge-fill: var(--bw-harness-${key}); --badge-on: var(--bw-harness-${key}-on); }`);
+    }
+    expect(css).not.toContain('--bw-harness-unknown');
   });
 });

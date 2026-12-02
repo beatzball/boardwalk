@@ -128,3 +128,10 @@ the conventions the code will follow.
   is older than the transcript's last turn. It takes the place of the
   transcript's copy of the same turn, or is shown apart as an earlier
   turn's reply, below the conversation (#84).
+- Each card, the card detail's title, and each node of the fleet graph
+  and its side panel have a small badge for the agent's harness (#89): a
+  monogram on a colour of its own, CC for Claude Code, Cx for Codex, Cp
+  for Copilot CLI, oc for opencode and pi for pi, and a dashed "?" for a
+  harness the board does not know. They are our own
+  marks, not the harnesses' logos, and load nothing from the network. A
+  screen reader reads the harness's name, and so does the tooltip.

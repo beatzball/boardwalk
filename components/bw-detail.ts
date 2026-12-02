@@ -38,7 +38,7 @@ import {
   reasonText,
 } from '../board/display.js';
 import type { LiveState } from '../board/feed-client.js';
-import { noticeStyles, stateStyles, visuallyHidden } from './tokens.js';
+import { badgeStyles, harnessBadge, noticeStyles, stateStyles, visuallyHidden } from './tokens.js';
 
 /** The live line, as the board says it (components/bw-board.ts). */
 function liveText(state: LiveState, asOf: number): string {
@@ -137,6 +137,8 @@ export const detailStyles = css`
     flex-wrap: wrap;
     align-items: baseline;
     gap: var(--bw-space-1) var(--bw-space-3);
+    /* The badge, sized to the title. */
+    --badge: 1.875rem;
   }
   h1 {
     margin: 0;
@@ -376,7 +378,7 @@ export const detailStyles = css`
 
 @customElement('bw-detail')
 export class BwDetail extends LitElement {
-  static styles = [visuallyHidden, stateStyles, noticeStyles, detailStyles];
+  static styles = [visuallyHidden, stateStyles, noticeStyles, badgeStyles, detailStyles];
 
   @property({ attribute: false }) detail: CardDetail | null = null;
   @property({ attribute: false }) state: LiveState = 'fresh';
@@ -467,6 +469,7 @@ export class BwDetail extends LitElement {
         : nothing}
       <section class="head" aria-label="Card" data-chip=${card?.chip ?? 'unknown'} ?data-lit=${card?.column === 'attention'}>
         <div class="title">
+          ${card ? harnessBadge(card.harness) : nothing}
           <h1 class="sensitive">${card ? nameText(card) : d.key}</h1>
           ${card ? html`<span class="chip">${CHIP_LABEL[card.chip] ?? card.chip}</span>` : nothing}
         </div>

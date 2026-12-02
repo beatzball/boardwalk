@@ -21,7 +21,7 @@ import { doneGroups } from '../board/columns.js';
 import { COLUMN_EMPTY, COLUMN_LABEL, GROUP_LABEL, hiddenText } from '../board/display.js';
 import { bySession } from '../board/sessions.js';
 import { cardStyles, cardView } from './card-view.js';
-import { noticeStyles, stateStyles, visuallyHidden } from './tokens.js';
+import { badgeStyles, noticeStyles, stateStyles, visuallyHidden } from './tokens.js';
 
 @customElement('bw-column')
 export class BwColumn extends LitElement {
@@ -29,6 +29,7 @@ export class BwColumn extends LitElement {
     visuallyHidden,
     stateStyles,
     noticeStyles,
+    badgeStyles,
     cardStyles,
     css`
       :host {
