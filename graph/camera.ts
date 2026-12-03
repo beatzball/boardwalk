@@ -4,6 +4,7 @@ interface Pose extends Point { scale: number }
 type Size = { width: number; height: number };
 
 const maxZoom = 5.2;
+const mapTarget = '.node, .session';
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 function centre(bounds: Bounds): Point {
@@ -79,7 +80,14 @@ export class MapCamera {
   private readonly zoomIn: HTMLButtonElement;
   private readonly zoomOut: HTMLButtonElement;
 
-  constructor(private readonly map: SVGSVGElement, root: ShadowRoot) {
+  private dragged = false;
+
+  constructor(
+    private readonly map: SVGSVGElement,
+    root: ShadowRoot,
+    private readonly onViewport: (bounds: Bounds) => void,
+    private readonly onBackgroundClick: () => void,
+  ) {
     this.world = map.querySelector('.world')!;
     this.mini = root.querySelector('.overview-map')!;
     this.rectangle = this.mini.querySelector('.viewport')!;
@@ -88,6 +96,7 @@ export class MapCamera {
     this.zoomOut = root.querySelector('.zoom-out')!;
     const options = { signal: this.events.signal };
     map.addEventListener('wheel', this.wheel, { ...options, passive: false });
+    map.addEventListener('click', this.backgroundClick, options);
     map.addEventListener('dblclick', this.doubleClick, options);
     map.addEventListener('pointerdown', this.pointerDown, options);
     map.addEventListener('pointermove', this.pointerMove, options);
@@ -130,6 +139,10 @@ export class MapCamera {
     this.move(fitPose(bounds, this.area, 2.35), true);
   }
 
+  frameGroups(bounds: Bounds): void {
+    this.move(fitPose(bounds, this.area, this.fitZoom * 1.88), true);
+  }
+
   reveal(point: Point): void {
     const { scale, x, y } = this.pose;
     const at = { x: x + point.x * scale, y: y + point.y * scale };
@@ -154,7 +167,17 @@ export class MapCamera {
   private paint(): void {
     const { x, y, scale } = this.pose;
     this.world.setAttribute('transform', `translate(${x.toFixed(3)} ${y.toFixed(3)}) scale(${scale.toFixed(5)})`);
-    const level = `${Math.round(scale / this.fitZoom * 100)}%`;
+    // Relative to fit, so a phone and a desktop start at the same level.
+    const ratio = scale / this.fitZoom;
+    const detail = ratio < 0.76 ? 'compact' : ratio < 2.13 ? 'middle' : 'close';
+    if (this.map.dataset.detail !== detail) this.map.dataset.detail = detail;
+    this.onViewport({
+      left: -x / scale,
+      top: -y / scale,
+      right: (this.size.width - x) / scale,
+      bottom: (this.size.height - y) / scale,
+    });
+    const level = `${Math.round(ratio * 100)}%`;
     if (this.output.value !== level) this.output.value = level;
     this.zoomIn.disabled = scale >= maxZoom - 0.001;
     this.zoomOut.disabled = scale <= this.minZoom + 0.001;
@@ -237,16 +260,22 @@ export class MapCamera {
     this.zoomAt(this.local(event.clientX, event.clientY), 1.45, true);
   };
 
+  private backgroundClick = (event: MouseEvent): void => {
+    if (!this.dragged && !(event.target as Element).closest(mapTarget)) this.onBackgroundClick();
+  };
+
   private pointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
-    const overNode = (event.target as Element).closest('.node');
-    if (overNode && event.pointerType !== 'touch') return;
+    const overTarget = (event.target as Element).closest(mapTarget);
+    if (overTarget && event.pointerType !== 'touch') return;
+    if (!this.pointers.size) this.dragged = false;
     this.pointers.set(event.pointerId, this.local(event.clientX, event.clientY));
-    if (!overNode) {
+    if (!overTarget) {
       this.dragPointer = event.pointerId;
       this.map.setPointerCapture(event.pointerId);
     }
     if (this.pointers.size === 2) {
+      this.dragged = true;
       for (const id of this.pointers.keys()) this.map.setPointerCapture(id);
     }
   };
@@ -261,6 +290,7 @@ export class MapCamera {
       const previous = distance(before, other);
       if (previous > 0) this.zoomAt(midpoint(before, other), distance(after, other) / previous, false, midpoint(after, other));
     } else if (this.dragPointer === event.pointerId) {
+      this.dragged ||= before.x !== after.x || before.y !== after.y;
       this.map.classList.add('dragging');
       this.pan(after.x - before.x, after.y - before.y);
     }

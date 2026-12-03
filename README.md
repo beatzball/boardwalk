@@ -7,7 +7,7 @@ work as its own pane.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/fleet-map-dark.webp">
-  <img src="docs/media/fleet-map-light.webp" alt="The fleet map zooms into a session, opens an agent's inspector, switches to vertical group controls, and fits the whole fleet again.">
+  <img src="docs/media/fleet-map-light.webp" alt="The fleet map zooms out to group totals, selects a group and shows its links, then zooms in to agent names and states.">
 </picture>
 
 **Status: design.** Nothing useful runs yet: the app builds and serves a

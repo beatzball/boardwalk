@@ -31,18 +31,15 @@ const test = base.extend<object, { board: StartedBoard }>({
   }, { scope: 'worker' }],
 });
 
-const search = (page: Page) => page.getByRole('searchbox', { name: 'Find an agent or group' });
+const map = (page: Page) => page.getByRole('group', { name: 'Agents grouped by session' });
 const fit = (page: Page) => page.getByRole('button', { name: 'Fit all', exact: true });
 const vertical = (page: Page) => page.getByRole('button', { name: 'Show groups vertically' });
 const horizontal = (page: Page) => page.getByRole('button', { name: 'Show groups horizontally' });
 const gate = (page: Page) => page.getByRole('button', { name: /^Release gate, Needs you,/ });
-const inspector = (page: Page) => page.getByRole('region', { name: 'Release gate', exact: true });
-
-async function findRelease(page: Page): Promise<void> {
-  await search(page).fill('Release');
-  await search(page).press('Enter');
-  await search(page).blur();
-}
+const agentInspector = (page: Page) => page.getByRole('region', { name: 'Release gate', exact: true });
+const groupInspector = (page: Page) => page.getByRole('region', { name: 'Release', exact: true });
+const releaseLabel = (page: Page) => map(page).getByRole('button', { name: 'Release group', exact: true }).locator('.session-tag');
+const zoom = (page: Page, direction: 'in' | 'out') => page.getByRole('button', { name: `Zoom ${direction}`, exact: true });
 
 async function showSample(
   browser: Browser, board: StartedBoard, theme: 'dark' | 'light', viewport: { width: number; height: number },
@@ -66,12 +63,16 @@ async function showSample(
 
 // The timeline is in milliseconds, with the same fit and controls at the seam.
 const tour: { at: number; act: (page: Page) => Promise<void> }[] = [
-  { at: 3000, act: findRelease },
-  { at: 5000, act: async (page) => { await gate(page).evaluate((node) => node.dispatchEvent(new MouseEvent('click', { bubbles: true }))); } },
-  { at: 7000, act: async (page) => { await vertical(page).dispatchEvent('click'); } },
-  { at: 9000, act: async (page) => { await page.keyboard.press('Escape'); } },
-  { at: 9250, act: async (page) => { await fit(page).dispatchEvent('click'); } },
-  { at: 10500, act: async (page) => { await horizontal(page).dispatchEvent('click'); } },
+  { at: 1750, act: async (page) => { await zoom(page, 'out').dispatchEvent('click'); } },
+  { at: 2250, act: async (page) => { await zoom(page, 'out').dispatchEvent('click'); } },
+  { at: 3600, act: async (page) => { await fit(page).dispatchEvent('click'); } },
+  { at: 4500, act: async (page) => { await releaseLabel(page).dispatchEvent('click'); } },
+  { at: 5800, act: async (page) => { await vertical(page).dispatchEvent('click'); } },
+  { at: 6900, act: async (page) => { await zoom(page, 'in').dispatchEvent('click'); } },
+  { at: 8200, act: async (page) => { await gate(page).dispatchEvent('click'); } },
+  { at: 9700, act: async (page) => { await page.keyboard.press('Escape'); } },
+  { at: 9900, act: async (page) => { await fit(page).dispatchEvent('click'); } },
+  { at: 10800, act: async (page) => { await horizontal(page).dispatchEvent('click'); } },
 ];
 
 async function record(page: Page, stream: Awaited<ReturnType<typeof sampleStream>>, theme: 'dark' | 'light') {
@@ -112,7 +113,8 @@ async function record(page: Page, stream: Awaited<ReturnType<typeof sampleStream
     await page.clock.runFor(interval);
   }
 
-  await expect(inspector(page)).toBeHidden();
+  await expect(agentInspector(page)).toBeHidden();
+  await expect(groupInspector(page)).toBeHidden();
   await expectShown(vertical(page));
   await expect(page.locator('.zoom-level')).toHaveText('100%');
 
@@ -164,12 +166,27 @@ for (const theme of themes) {
           await record(page, stream, theme);
           return;
         }
-        await page.screenshot({ path: join(output, `${theme}-horizontal.png`) });
         await vertical(page).click();
-        await expectShown(page.getByRole('region', { name: 'Groups', exact: true }));
-        await page.screenshot({ path: join(output, `${theme}-vertical.png`) });
+        await releaseLabel(page).click();
+        await expectShown(groupInspector(page));
+        await expect(page.locator('.zoom-level')).toHaveText('188%');
+        await page.screenshot({ path: join(output, `${theme}-group.png`) });
+
+        await zoom(page, 'in').click();
+        await expect(map(page)).toHaveAttribute('data-detail', 'close');
+        await expect(page.locator('.zoom-level')).toHaveText('241%');
+        await page.screenshot({ path: join(output, `${theme}-close.png`) });
+
+        await fit(page).click();
+        await horizontal(page).click();
+        await expect(page.locator('.zoom-level')).toHaveText('100%');
+        await zoom(page, 'out').click();
+        await expect(page.locator('.zoom-level')).toHaveText('78%');
+        await zoom(page, 'out').click();
+        await expect(map(page)).toHaveAttribute('data-detail', 'compact');
+        await expect(page.locator('.zoom-level')).toHaveText('61%');
+        await page.screenshot({ path: join(output, `${theme}-far.png`) });
         if (theme === 'dark') {
-          await horizontal(page).click();
           await fit(page).click();
           await expect(page.locator('.zoom-level')).toHaveText('100%');
           await measure(page, stream);
@@ -178,11 +195,11 @@ for (const theme of themes) {
   });
 }
 
-if (review) test('phone inspector', async ({ browser, board }) => {
+if (review) test('phone group inspector', async ({ browser, board }) => {
   await showSample(browser, board, 'dark', { width: 390, height: 844 }, async (page) => {
-    await findRelease(page);
-    await gate(page).click();
-    await expectShown(inspector(page));
-    await page.screenshot({ path: join(output, 'phone-dark-inspector.png') });
+    await releaseLabel(page).click();
+    await expectShown(groupInspector(page));
+    await expect(page.locator('.zoom-level')).toHaveText('188%');
+    await page.screenshot({ path: join(output, 'phone-dark-group.png') });
   });
 });
