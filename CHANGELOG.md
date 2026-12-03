@@ -93,6 +93,8 @@ the conventions the code will follow.
 - The board removes cards when roost reports a deliberate pane close. In
   "Ended unexpectedly", cards show how the pane closed. A program that
   exited leaves a card only if its pane was blocked or in error (#69).
+- Cards in "Ended unexpectedly" keep their names and detail links when
+  the status poll sees the pane disappear before the close event (#127).
 - A card's name now opens its detail page (#8): the whole conversation,
   oldest first, from the transcript, 100 messages at a time with a button
   for the ones before. The newest reply is the one roost recorded, whole.
