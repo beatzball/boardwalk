@@ -139,6 +139,34 @@ const sampleTest = test.extend<{ sample: void }>({
   },
 });
 
+sampleTest('the search hint fits the input on desktop and phone', async ({ page, sample }) => {
+  void sample;
+  const search = page.getByRole('searchbox', { name: 'Find an agent or group' });
+  const checkFits = async () => {
+    await expectShown(search);
+    const { available, text } = await search.evaluate((element) => {
+      const input = element as HTMLInputElement;
+      const style = getComputedStyle(input);
+      const hintStyle = getComputedStyle(input, '::placeholder');
+      const canvas = document.createElement('canvas').getContext('2d')!;
+      canvas.font = `${hintStyle.fontWeight} ${hintStyle.fontSize} ${hintStyle.fontFamily}`;
+      return {
+        available: input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        text: canvas.measureText(input.placeholder).width,
+      };
+    });
+    expect(text).toBeLessThanOrEqual(available);
+  };
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'Show groups vertically' }).click();
+  await checkFits();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await checkFits();
+  await search.evaluate((element) => element.setAttribute('style', 'width: 48px'));
+  await controlFails(checkFits, /toBeLessThanOrEqual/);
+});
+
 for (const pinch of [false, true]) {
   sampleTest(`${pinch ? 'ctrl-wheel pinch' : 'wheel step'} zooms around the pointer`, async ({ page, sample }) => {
     void sample;

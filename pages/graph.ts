@@ -706,7 +706,7 @@ export class GraphPage extends LitroPage {
           <div class="search-box">
             <label class="search surface">
               ${svg`<svg aria-hidden="true" viewBox="0 0 20 20"><circle cx="8" cy="8" r="4.5"/><path d="m11.5 11.5 4 4"/></svg>`}
-              <input type="search" aria-label="Find an agent or group" placeholder="Find an agent or group"
+              <input type="search" aria-label="Find an agent or group" placeholder="Agent or group"
                 autocomplete="off" aria-controls="search-results" .value=${this.query}
                 @keydown=${(event: KeyboardEvent) => this.searchKey(event, matches)}
                 @input=${(event: InputEvent) => { this.query = (event.target as HTMLInputElement).value; }}>
