@@ -208,6 +208,12 @@ export class GraphPage extends LitroPage {
     return pointsOf(this.scene, this.motion?.positions() ?? this.initial);
   }
 
+  private revealFocusedNode(event: FocusEvent, key: string): void {
+    if (!(event.currentTarget as Element).matches(':focus-visible')) return;
+    const point = (this.motion?.positions() ?? this.initial).get(key);
+    if (point) this.camera?.reveal(point);
+  }
+
   private measure = (): void => {
     if (!this.camera) return;
     const root = this.shadowRoot!;
@@ -414,6 +420,7 @@ export class GraphPage extends LitroPage {
                 transform=${`translate(${x.toFixed(2)} ${y.toFixed(2)})`} role="button" tabindex="0"
                 aria-label=${`${node.name}, ${stateLabels[node.chip]}, ${node.session}, ${harnessText(node.harness ?? null)}`}
                 aria-pressed=${node.key === selected}
+                @focus=${(event: FocusEvent) => this.revealFocusedNode(event, node.key)}
                 @click=${() => this.select(node.key)} @keydown=${(event: KeyboardEvent) => this.onNodeKey(event, node.key)}>
                 <circle class="target" r="19"/>
                 <circle class="selection" r="19"/>

@@ -38,6 +38,24 @@ interface GestureEvent extends Event {
   scale: number;
 }
 
+type WheelInput = Pick<WheelEvent, 'ctrlKey' | 'deltaMode' | 'deltaX' | 'deltaY' | 'timeStamp'>;
+type WheelMode = 'pan' | 'zoom';
+
+export class WheelGesture {
+  private last: { at: number; mode: WheelMode } | null = null;
+
+  modeFor(event: WheelInput): WheelMode {
+    if (event.ctrlKey) return 'zoom';
+    // Coarse vertical steps usually come from a mouse. Decide once for
+    // each burst so an accelerating trackpad scroll stays in the same mode.
+    const coarse = !event.deltaX && (event.deltaMode !== 0 || Math.abs(event.deltaY) >= 45);
+    const firstMode = coarse ? 'zoom' : 'pan';
+    const mode = this.last && event.timeStamp - this.last.at < 150 ? this.last.mode : firstMode;
+    this.last = { at: event.timeStamp, mode };
+    return mode;
+  }
+}
+
 export class MapCamera {
   private pose: Pose = { x: 0, y: 0, scale: 1 };
   private size: Size = { width: 1, height: 1 };
@@ -48,6 +66,7 @@ export class MapCamera {
   private fitted = true;
   private frame = 0;
   private gestureScale: number | null = null;
+  private readonly wheelGesture = new WheelGesture();
   private readonly pointers = new Map<number, Point>();
   private dragPointer: number | null = null;
   private overviewDrag: { id: number; point: Point } | null = null;
@@ -118,6 +137,9 @@ export class MapCamera {
     if (at.x < left || at.x > right || at.y < top || at.y > bottom) {
       const target = centre(this.area);
       this.move({ x: target.x - point.x * scale, y: target.y - point.y * scale, scale }, true);
+    } else if (this.frame) {
+      // A glide toward the previous focus target could carry this one out of view.
+      this.move(this.pose, false);
     }
   }
 
@@ -201,9 +223,7 @@ export class MapCamera {
   private wheel = (event: WheelEvent): void => {
     event.preventDefault();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.size.height : 1;
-    // Pixel wheel steps are usually coarse and vertical. Small or diagonal
-    // deltas behave like trackpad scroll. Pinch is signaled separately.
-    if (event.ctrlKey || (!event.deltaX && (event.deltaMode !== 0 || Math.abs(event.deltaY) >= 45))) {
+    if (this.wheelGesture.modeFor(event) === 'zoom') {
       if (this.gestureScale !== null || this.pointers.size > 1) return;
       const factor = Math.exp(clamp(-event.deltaY * unit * (event.ctrlKey ? 0.012 : 0.0025), -0.65, 0.65));
       this.zoomAt(this.local(event.clientX, event.clientY), factor);
@@ -247,6 +267,9 @@ export class MapCamera {
   };
 
   private pointerUp = (event: PointerEvent): void => {
+    // A touch on a node starts with implicit capture on the node. The
+    // bubbled loss during transfer to the map leaves that finger active.
+    if (event.type === 'lostpointercapture' && this.map.hasPointerCapture(event.pointerId)) return;
     this.pointers.delete(event.pointerId);
     if (this.dragPointer === event.pointerId) {
       this.dragPointer = null;

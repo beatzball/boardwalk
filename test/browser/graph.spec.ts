@@ -167,6 +167,99 @@ for (const pinch of [false, true]) {
   });
 }
 
+sampleTest('a two-touch pinch keeps zooming after the map captures a finger from an agent', async ({ page, sample }) => {
+  void sample;
+  const map = mapOf(page);
+  const marker = map.getByRole('button', { name: /^Coordinator, Working,/ }).locator('.dot');
+  await expectShown(marker);
+  const box = (await marker.boundingBox())!;
+  const first = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 0 };
+  const second = { x: first.x + 90, y: first.y, id: 1 };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+  await map.evaluate((element) => {
+    element.addEventListener('lostpointercapture', (raw) => {
+      const event = raw as PointerEvent;
+      if ((event.target as Element).closest('.node') && element.hasPointerCapture(event.pointerId)) {
+        element.setAttribute('data-agent-capture-transferred', 'true');
+      }
+    });
+  });
+  const pinch = async () => {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [first] });
+    // Move the first finger before the second lands so the browser has
+    // processed the node's implicit capture when the map claims the finger.
+    const captured = { ...first, x: first.x + 6 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [captured] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [captured, second] });
+    // Deliver the first finger's capture transfer before the second finger
+    // spreads far enough to pass the zoom check.
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [first, second] });
+    await expect(map).toHaveAttribute('data-agent-capture-transferred', 'true');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [first, { ...second, x: second.x + 60 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const check = async () => {
+    await expectShown(marker, { timeout: 800 });
+    expect((await marker.boundingBox())!.width).toBeGreaterThan(box.width * 1.4);
+  };
+
+  await pinch();
+  await check();
+  await fitOf(page).click();
+  await expect(page.locator('.zoom-level')).toHaveText('100%');
+  await map.evaluate((element) => {
+    element.removeAttribute('data-agent-capture-transferred');
+    // Reproduce the old cleanup when capture leaves the node mid-pinch.
+    element.addEventListener('lostpointercapture', (raw) => {
+      const event = raw as PointerEvent;
+      if ((event.target as Element).closest('.node') && element.hasPointerCapture(event.pointerId)) {
+        element.dispatchEvent(new PointerEvent('pointercancel', { pointerId: event.pointerId }));
+      }
+    });
+  });
+  await pinch();
+  await controlFails(check, /toBeGreaterThan/);
+});
+
+sampleTest('Tab brings a clipped agent into view without opening the inspector', async ({ page, sample }) => {
+  void sample;
+  const map = mapOf(page);
+  const agent = map.getByRole('button', { name: /^Coordinator, Working,/ });
+  const marker = agent.locator('.dot');
+  const zoomAway = async () => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('searchbox').fill('Release');
+    await page.getByRole('searchbox').press('Enter');
+    await expect(marker).not.toBeInViewport();
+    await page.getByRole('link', { name: 'boardwalk', exact: true }).focus();
+  };
+  const check = () => expectShown(marker, { timeout: 800 });
+
+  await zoomAway();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // The motion button precedes the map in the tab order in this mode.
+  await page.getByRole('button', { name: 'Pause motion' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(agent).toBeFocused();
+  await check();
+  await expect(page.getByRole('region', { name: 'Coordinator', exact: true })).toBeHidden();
+
+  await zoomAway();
+  await page.keyboard.press('Tab');
+  await expect(agent).toBeFocused();
+  await check();
+
+  await zoomAway();
+  await agent.evaluate((element) => {
+    const matches = element.matches.bind(element);
+    element.matches = (selector) => selector !== ':focus-visible' && matches(selector);
+  });
+  await page.keyboard.press('Tab');
+  await expect(agent).toBeFocused();
+  await controlFails(check, /toBeInViewport/);
+});
+
 sampleTest('fit all brings every group into view', async ({ page, sample }) => {
   void sample;
   const map = mapOf(page);
