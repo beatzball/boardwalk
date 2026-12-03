@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Locator, type Page } from '@playwright/test';
+import { type CDPSession, type Locator, type Page } from '@playwright/test';
 import { sampleStream } from '../lib/sample-stream.js';
 import { test, expect, startBoard } from './fixtures.js';
 import { expectShown } from './visible.js';
@@ -469,3 +469,123 @@ sampleTest('the map shows compact summaries, nodes and links, then names and sta
   await fitOf(page).click();
   await expectShown(remote.locator('.dot'));
 });
+
+for (const target of ['a halo with a mouse', 'a compact group with touch', 'an agent with a mouse'] as const) {
+  sampleTest(`dragging ${target} pans and a click or tap still selects`, async ({ page, sample }) => {
+    void sample;
+    const map = mapOf(page);
+    const touch = target === 'a compact group with touch';
+    const agent = target === 'an agent with a mouse';
+    let cdp: CDPSession | undefined;
+    if (touch) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+      const zoomOut = page.getByRole('button', { name: 'Zoom out', exact: true });
+      await zoomOut.click();
+      await zoomOut.click();
+      await expect(map).toHaveAttribute('data-detail', 'compact');
+    }
+
+    const group = map.getByRole('button', { name: 'Release group', exact: true });
+    const node = map.getByRole('button', { name: /^Release gate, Needs you,/ });
+    const shape = agent ? node.locator('.dot') : group.locator(touch ? '.compact-halo' : '.session-halo');
+    const inspector = page.getByRole('region', { name: agent ? 'Release gate' : 'Release', exact: true });
+    const pointOn = (box: { x: number; y: number; width: number; height: number }) =>
+      ({ x: box.x + box.width * (agent ? 0.5 : touch ? 0.25 : 0.06), y: box.y + box.height / 2 });
+    const checkHit = async (point: { x: number; y: number }) => {
+      expect(await shape.evaluate((element, { x, y }) => {
+        const hit = (element.getRootNode() as ShadowRoot).elementFromPoint(x, y);
+        return element.classList.contains('dot') ? hit?.closest('.node') === element.closest('.node') : hit === element;
+      }, point)).toBe(true);
+    };
+
+    const drag = async () => {
+      await expectShown(shape);
+      const box = (await shape.boundingBox())!;
+      const start = pointOn(box);
+      await checkHit(start);
+      const end = { x: start.x + 60, y: start.y + 25 };
+      if (cdp) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [end] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        await page.mouse.move(end.x, end.y, { steps: 3 });
+        await page.mouse.up();
+      }
+      return box;
+    };
+
+    const checkPan = async (before: { x: number; y: number; width: number }) => {
+      await expectShown(shape, { timeout: 800 });
+      const after = (await shape.boundingBox())!;
+      expect(after.width).toBeCloseTo(before.width, 0);
+      expect(after.x).toBeCloseTo(before.x + 60, 0);
+      expect(after.y).toBeCloseTo(before.y + 25, 0);
+    };
+
+    await checkPan(await drag());
+    await expect(inspector).toBeHidden();
+    const point = pointOn((await shape.boundingBox())!);
+    await checkHit(point);
+    if (cdp) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      await page.mouse.click(point.x, point.y);
+    }
+    await expectShown(inspector);
+
+    // Reset to the same map view, then plant a pointer that cannot move it.
+    await page.keyboard.press('Escape');
+    await fitOf(page).click();
+    if (touch) {
+      const zoomOut = page.getByRole('button', { name: 'Zoom out', exact: true });
+      await zoomOut.click();
+      await zoomOut.click();
+    }
+    await map.evaluate((element) => {
+      for (const name of ['pointermove', 'click']) {
+        element.addEventListener(name, (event) => event.stopImmediatePropagation(), { capture: true });
+      }
+    });
+    const before = await drag();
+    await controlFails(() => checkPan(before), /toBeCloseTo/);
+  });
+}
+
+for (const width of [390, 1440]) {
+  sampleTest(`compact group text stays readable while zooming out at ${width}px`, async ({ page, sample }) => {
+    void sample;
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const map = mapOf(page);
+    const names = map.locator('.compact-name');
+    const counts = map.locator('.compact-count text');
+    const zoomOut = page.getByRole('button', { name: 'Zoom out', exact: true });
+    const checkSize = async () => {
+      await expectShown(names.first(), { timeout: 800 });
+      await expectShown(counts.first(), { timeout: 800 });
+      for (const [labels, minimum] of [[names, 11], [counts, 10]] as const) {
+        const sizes = await labels.evaluateAll((elements) => elements.map((element) => {
+          const scale = (element as SVGGraphicsElement).getScreenCTM()!.a;
+          return Math.round(parseFloat(getComputedStyle(element).fontSize) * scale * 100) / 100;
+        }));
+        expect(Math.min(...sizes)).toBeGreaterThanOrEqual(minimum);
+      }
+    };
+
+    await zoomOut.click();
+    await zoomOut.click();
+    await expect(map).toHaveAttribute('data-detail', 'compact');
+    await checkSize();
+    await zoomOut.click();
+    await checkSize();
+    await map.locator('.world').evaluate((element) => {
+      (element as SVGGraphicsElement).style.setProperty('--summary-content-scale', '1');
+    });
+    await controlFails(checkSize, /toBeGreaterThanOrEqual/);
+  });
+}

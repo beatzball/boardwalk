@@ -10,7 +10,7 @@ import { graphStyles } from '../graph/styles.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { emptyGraph, stateLabels, type GraphNode, type GraphSnapshot } from '../graph/data.js';
 import { decodeGraph, loadGraph, parseGraph } from '../graph/page-data.js';
-import { clusterHalo, curve, curvePath, equilibrium, freshness, haloBounds, labelWidth, makeScene, pointsOf, unionBounds } from '../graph/layout.js';
+import { clusterHalo, compactHalo, curve, curvePath, equilibrium, freshness, haloBounds, labelWidth, makeScene, pointsOf, unionBounds } from '../graph/layout.js';
 import { MapCamera, overviewPose, overviewSize } from '../graph/camera.js';
 import { GraphMotion, type Positions } from '../graph/motion.js';
 
@@ -34,8 +34,8 @@ function tally(nodes: readonly GraphNode[]) {
   return counts;
 }
 
-function abbreviated(name: string): string {
-  return name.length > 24 ? `${name.slice(0, 23)}…` : name;
+function abbreviated(name: string, limit = 24): string {
+  return name.length > limit ? `${name.slice(0, limit - 1)}…` : name;
 }
 
 function attentionRank({ chip }: GraphNode): number {
@@ -172,7 +172,7 @@ export class GraphPage extends LitroPage {
     const root = this.shadowRoot!;
     if (!this.camera) {
       this.camera = new MapCamera(root.querySelector('.map')!, root,
-        (bounds) => this.motion?.cull(bounds), () => this.closeInspector());
+        (view) => this.motion?.cull(view), () => this.closeInspector());
       this.resize = new ResizeObserver(this.measure);
       for (const selector of ['main', '.group-card', '.top-controls', '.status-counts']) {
         this.resize.observe(root.querySelector(selector)!);
@@ -388,18 +388,21 @@ export class GraphPage extends LitroPage {
 
   private renderGroupSummary(group: MapGroup, graph: GraphSnapshot, x: number, y: number) {
     const counts = [...tally(group.members.map((index) => graph.nodes[index]!))];
+    const firstRow = 10 - (Math.ceil(counts.length / 4) - 1) * 6;
     return svg`
       <g class=${`compact-summary shade-${group.slot % 5}`} transform=${`translate(${x} ${y})`}>
-        <ellipse class="halo compact-halo" rx="119" ry="75"/>
-        <text class="compact-name" text-anchor="middle" y=${counts.length > 4 ? -26 : -10}>${abbreviated(group.name)}</text>
-        ${counts.map(([chip, count], i) => svg`
-          <g class=${`compact-count ${chip}`} aria-label=${`${count} ${stateLabels[chip]}`}
-            transform=${`translate(${(i % 4 - 1.5) * 40} ${Math.floor(i / 4) * 19 + 12})`}>
-            ${chip === 'needs-you' || chip === 'failed' ? svg`<path d="M-10 -8 -6 -4 -10 0 -14 -4Z"/>`
-              : chip === 'done' ? svg`<rect x="-13" y="-7" width="6" height="6" rx="1"/>`
-              : svg`<circle class="compact-dot" cx="-10" cy="-4" r="3"/>`}
-            <text x="0">${count}</text>
-          </g>`)}
+        <ellipse class="halo compact-halo" rx=${compactHalo.rx} ry=${compactHalo.ry}/>
+        <g class="compact-content">
+          <text class="compact-name" text-anchor="middle" y=${firstRow - 12}>${abbreviated(group.name, 13)}</text>
+          ${counts.map(([chip, count], i) => svg`
+            <g class=${`compact-count ${chip}`} aria-label=${`${count} ${stateLabels[chip]}`}
+              transform=${`translate(${(i % 4 - 1.5) * 17} ${Math.floor(i / 4) * 11 + firstRow})`}>
+              ${chip === 'needs-you' || chip === 'failed' ? svg`<path d="M-4 -7 -1.5 -4.5 -4 -2 -6.5 -4.5Z"/>`
+                : chip === 'done' ? svg`<rect x="-6" y="-6.5" width="4" height="4" rx=".6"/>`
+                : svg`<circle class="compact-dot" cx="-4" cy="-4.5" r="2"/>`}
+              <text x="1">${count}</text>
+            </g>`)}
+        </g>
       </g>`;
   }
 

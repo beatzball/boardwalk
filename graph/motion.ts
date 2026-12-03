@@ -1,5 +1,6 @@
 import type { GraphEdge } from './data.js';
-import { ForceLayout, alongCurve, clusterHalo, curve, curvePath, labelWidth, type Bounds, type Point, type Scene } from './layout.js';
+import type { MapViewport } from './camera.js';
+import { ForceLayout, alongCurve, clusterHalo, curve, curvePath, labelWidth, type Point, type Scene } from './layout.js';
 
 export type Positions = ReadonlyMap<string, Point>;
 const flight = 2_400;
@@ -15,7 +16,7 @@ class MapDrawing {
   private readonly nodes: SVGGElement[];
   private readonly halos: { ellipse: SVGEllipseElement; label: SVGGElement; summary: SVGGElement }[];
   private geometry: ReturnType<typeof clusterHalo>[];
-  private viewport: Bounds | null = null;
+  private viewport: MapViewport | null = null;
   private readonly edges: { track: SVGPathElement; wake: SVGPathElement; pulse: SVGGElement }[];
   private readonly fired = new Map<string, string>();
   private stepsLeft = 95;
@@ -41,8 +42,9 @@ class MapDrawing {
     return new Map(this.layout.points.map(({ x, y }, index) => [this.scene.keys[index]!, { x, y }]));
   }
 
-  cull(view: Bounds): void {
-    this.viewport = view;
+  cull(viewport: MapViewport): void {
+    this.viewport = viewport;
+    const { bounds: view, compactRadius } = viewport;
     // These tests use world coordinates only. Camera movement does not
     // measure each SVG element or remove keyboard targets from the scene.
     const outside = (x: number, y: number, rx: number, ry: number) =>
@@ -55,7 +57,7 @@ class MapDrawing {
     this.halos.forEach(({ label, summary }, index) => {
       const { x, y, ry } = this.geometry[index]!;
       label.toggleAttribute('data-offscreen', outside(x, y - ry, labelWidth(this.scene.groups[index]!.name) / 2, 14));
-      summary.toggleAttribute('data-offscreen', outside(x, y, 120, 76));
+      summary.toggleAttribute('data-offscreen', outside(x, y, compactRadius.x + 1, compactRadius.y + 1));
     });
   }
 
@@ -162,8 +164,8 @@ export class GraphMotion {
     return this.drawing?.positions();
   }
 
-  cull(bounds: Bounds): void {
-    this.drawing?.cull(bounds);
+  cull(viewport: MapViewport): void {
+    this.drawing?.cull(viewport);
   }
 
   update(scene: Scene, initial: Positions, edges: ReadonlyMap<string, GraphEdge>, paused: boolean, at: number): void {

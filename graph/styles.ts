@@ -135,8 +135,10 @@ export const graphStyles = css`
   }
   .session-total { fill: var(--bw-muted); font: var(--bw-semibold) 10px var(--bw-mono); }
   .compact-summary { display: none; }
-  .compact-name { fill: var(--bw-ink); font: var(--bw-heavy) 18px var(--bw-font); pointer-events: none; }
-  .compact-count { fill: var(--node-color); font: var(--bw-bold) 14px var(--bw-mono); }
+  .compact-halo { transform: scale(var(--summary-halo-x, 1), var(--summary-halo-y, 1)); }
+  .compact-content { transform: scale(var(--summary-content-scale, 1)); pointer-events: none; }
+  .compact-name { fill: var(--bw-ink); font: var(--bw-heavy) 12px var(--bw-font); }
+  .compact-count { fill: var(--node-color); font: var(--bw-bold) 10px var(--bw-mono); }
   .compact-count:not(.working) .compact-dot { fill: none; stroke: var(--node-color); }
   .map[data-detail=compact] :is(.session-halo, .session-label, .edge, .node) { display: none; }
   .map[data-detail=compact] .compact-summary { display: block; }
