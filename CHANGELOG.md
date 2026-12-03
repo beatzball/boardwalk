@@ -9,6 +9,10 @@ so here.
 
 ## [Unreleased]
 
+- The fleet graph fills the window with a zoomable map, searchable agents and
+  sessions, group filters, and an inspector that opens as a bottom sheet on
+  phones (#117).
+
 Nothing runs yet. The repository holds the plan and
 the conventions the code will follow.
 

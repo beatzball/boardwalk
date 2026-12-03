@@ -1,37 +1,28 @@
 import { EDGE_LIFETIME_MS, type GraphEdge, type GraphNode } from './data.js';
 
 export interface Point { x: number; y: number }
-export type View = 'desktop' | 'phone';
+export interface Bounds { left: number; top: number; right: number; bottom: number }
 
-const base = {
-  desktop: { width: 960, height: 540, scale: 1 },
-  phone: { width: 360, height: 464, scale: 0.62 },
-} as const;
+const firstSlots: readonly Point[] = [
+  { x: 0, y: 0 }, { x: -385, y: -178 }, { x: 385, y: -178 },
+  { x: -385, y: 178 }, { x: 385, y: 178 },
+];
 
-const fiveCentres = {
-  desktop: [[477, 268], [200, 142], [748, 135], [219, 411], [749, 410]],
-  phone: [[179, 229], [87, 81], [273, 81], [87, 380], [273, 380]],
-} as const;
-
-function frameFor(view: View, count: number, largest: number) {
-  const frame = base[view];
-  const columns = view === 'phone' ? 2 : 3;
-  const height = Math.max(frame.height, Math.ceil(count / columns) * (view === 'phone' ? 165 : 230),
-    count === 1 && view === 'phone' ? Math.ceil(Math.sqrt(largest) * 45) : 0);
-  // On a large number of sessions, wrap the centres in rows. For five
-  // sessions a staggered arrangement gives the centre some open space.
-  const centres = count === 5 ? fiveCentres[view] : Array.from({ length: count }, (_, index) => {
-    const row = Math.floor(index / columns);
-    const rowCount = Math.min(count - row * columns, columns);
-    return [
-      frame.width * ((index % columns) + 0.5) / rowCount,
-      height * (row + 0.5) / Math.ceil(count / columns),
-    ] as const;
-  });
-  return { ...frame, height: count === 5 ? frame.height : height, centres };
+function groupCentre(slot: number): Point {
+  return firstSlots[slot] ?? {
+    x: ((slot - 5) % 3 - 1) * 385,
+    y: 450 + Math.floor((slot - 5) / 3) * 285,
+  };
 }
 
-export function makeScene(nodes: readonly GraphNode[], edges: readonly GraphEdge[]) {
+export interface Scene {
+  keys: string[];
+  groups: { name: string; members: number[]; slot: number; centre: Point }[];
+  links: { id: string; source: number; target: number }[];
+}
+
+/** Surviving groups keep their slot when the feed changes its order or membership. */
+export function makeScene(nodes: readonly GraphNode[], edges: readonly GraphEdge[], previous?: Scene): Scene {
   const grouped = new Map<string, number[]>();
   const indexes = new Map<string, number>();
   nodes.forEach(({ key, session }, index) => {
@@ -39,20 +30,24 @@ export function makeScene(nodes: readonly GraphNode[], edges: readonly GraphEdge
     if (!grouped.has(session)) grouped.set(session, []);
     grouped.get(session)!.push(index);
   });
-  const groups = [...grouped].map(([name, members]) => ({ name, members }));
-  const largest = Math.max(0, ...groups.map(({ members }) => members.length));
+  const existing = new Map(previous?.groups.map(({ name, slot }) => [name, slot]));
+  const occupied = new Set([...grouped.keys()].flatMap((name) => existing.has(name) ? [existing.get(name)!] : []));
+  let nextSlot = 0;
+  const groups = [...grouped].map(([name, members]) => {
+    let slot = existing.get(name);
+    if (slot === undefined) {
+      while (occupied.has(nextSlot)) nextSlot++;
+      slot = nextSlot++;
+    }
+    return { name, members, slot, centre: groupCentre(slot) };
+  });
   const links = edges.flatMap(({ id, from, to }) => {
     const source = from === null ? undefined : indexes.get(from);
     const target = indexes.get(to);
     return source === undefined || target === undefined || source === target ? [] : [{ id, source, target }];
   });
-  return {
-    keys: nodes.map(({ key }) => key), groups, links,
-    frames: { desktop: frameFor('desktop', groups.length, largest), phone: frameFor('phone', groups.length, largest) },
-  };
+  return { keys: nodes.map(({ key }) => key), groups, links };
 }
-
-export type Scene = ReturnType<typeof makeScene>;
 
 interface Particle extends Point {
   vx: number;
@@ -66,16 +61,14 @@ export class ForceLayout {
   readonly points: Particle[];
   private readonly springs: { source: Particle; target: Particle; length: number; strength: number }[];
 
-  constructor(private readonly scene: Scene, private readonly view: View, initial?: ReadonlyMap<string, Point>) {
-    const { scale, centres } = scene.frames[view];
+  constructor(private readonly scene: Scene, initial?: ReadonlyMap<string, Point>) {
     const points: Particle[] = [];
-    scene.groups.forEach(({ members }, group) => {
-      const [cx, cy] = centres[group]!;
+    scene.groups.forEach(({ members, centre: { x: cx, y: cy } }, group) => {
       members.forEach((index, member) => {
         // A deterministic spiral avoids coincident seeds and keeps server
         // rendering and hydration on the same geometry.
         const angle = member * 2.39996 + group;
-        const radius = Math.sqrt(member) * 24 * scale;
+        const radius = Math.sqrt(member) * 28;
         const { x, y } = initial?.get(scene.keys[index]!) ?? {
           x: cx + Math.cos(angle) * radius,
           y: cy + Math.sin(angle) * radius,
@@ -87,12 +80,12 @@ export class ForceLayout {
     this.springs = scene.links.map(({ source, target }) => {
       const a = this.points[source]!;
       const b = this.points[target]!;
-      const [ax, ay] = centres[a.group]!;
-      const [bx, by] = centres[b.group]!;
+      const { x: ax, y: ay } = scene.groups[a.group]!.centre;
+      const { x: bx, y: by } = scene.groups[b.group]!.centre;
       const local = a.group === b.group;
       return {
         source: a, target: b,
-        length: local ? 48 * scale : Math.hypot(bx - ax, by - ay) * 0.66,
+        length: local ? 54 : Math.hypot(bx - ax, by - ay) * 0.66,
         strength: local ? 0.012 : 0.0035,
       };
     });
@@ -103,7 +96,7 @@ export class ForceLayout {
     const a = this.points[source]!;
     const b = this.points[target]!;
     const distance = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-    const impulse = 1.7 * this.scene.frames[this.view].scale / distance;
+    const impulse = 1.7 / distance;
     const x = (b.x - a.x) * impulse;
     const y = (b.y - a.y) * impulse;
     a.vx += x;
@@ -112,19 +105,18 @@ export class ForceLayout {
     b.vy -= y;
   }
 
-  step(): void {
-    const { width, height, scale, centres } = this.scene.frames[this.view];
+  step(fixed?: ReadonlySet<Particle>): void {
     for (const point of this.points) {
-      const [x, y] = centres[point.group]!;
+      const { x, y } = this.scene.groups[point.group]!.centre;
       point.fx = (x - point.x) * 0.018;
       point.fy = (y - point.y) * 0.018;
     }
 
     // At 70 nodes this is 2,415 pairs. Cap the range, then apply an extra
     // collision force at picking distance so nodes remain individually usable.
-    const reach = (160 * scale) ** 2;
-    const softening = (19 * scale) ** 2;
-    const clearance = 41 * scale;
+    const reach = 160 ** 2;
+    const softening = 19 ** 2;
+    const clearance = 44;
     for (const [i, a] of this.points.entries()) {
       for (let j = i + 1; j < this.points.length; j++) {
         const b = this.points[j]!;
@@ -133,7 +125,7 @@ export class ForceLayout {
         const squared = dx * dx + dy * dy;
         if (squared >= reach) continue;
         const distance = Math.sqrt(squared) || 1;
-        const repel = 1180 * scale ** 3 / (squared + softening) * (1 - squared / reach);
+        const repel = 1180 / (squared + softening) * (1 - squared / reach);
         const push = (repel + Math.max(0, clearance - distance) * 0.22) / distance;
         a.fx += dx * push;
         a.fy += dy * push;
@@ -153,19 +145,24 @@ export class ForceLayout {
       b.fy -= dy * pull;
     }
 
-    const margin = 24 * scale;
     for (const point of this.points) {
+      if (fixed?.has(point)) continue;
       point.vx = (point.vx + point.fx) * 0.86;
       point.vy = (point.vy + point.fy) * 0.86;
-      point.x = Math.min(width - margin, Math.max(margin, point.x + point.vx));
-      point.y = Math.min(height - margin, Math.max(margin, point.y + point.vy));
+      point.x += point.vx;
+      point.y += point.vy;
     }
   }
 }
 
-export function equilibrium(scene: Scene, view: View): ReadonlyMap<string, Point> {
-  const layout = new ForceLayout(scene, view);
-  for (let i = 0; i < 105; i++) layout.step();
+export function equilibrium(scene: Scene, initial?: ReadonlyMap<string, Point>): ReadonlyMap<string, Point> {
+  const layout = new ForceLayout(scene, initial);
+  // Settle new picking targets around the surviving ones. A state-only or
+  // link-only update need not move any target before the next animation.
+  const fixed = new Set(layout.points.filter((_, index) => initial?.has(scene.keys[index]!)));
+  if (fixed.size < layout.points.length) {
+    for (let i = 0; i < 105; i++) layout.step(fixed);
+  }
   return new Map(layout.points.map(({ x, y }, index) => [scene.keys[index]!, { x, y }]));
 }
 
@@ -177,7 +174,7 @@ export function freshness(edge: GraphEdge, at: number): number {
   return Math.min(1, Math.max(0, 1 - (at - (edge.returnedAt ?? edge.sentAt)) / EDGE_LIFETIME_MS));
 }
 
-export function clusterHalo(points: readonly Point[], members: readonly number[], view: View) {
+export function clusterHalo(points: readonly Point[], members: readonly number[]) {
   let left = Infinity;
   let right = -Infinity;
   let top = Infinity;
@@ -189,14 +186,33 @@ export function clusterHalo(points: readonly Point[], members: readonly number[]
     top = Math.min(top, y);
     bottom = Math.max(bottom, y);
   }
-  const pad = 47 * base[view].scale;
+  const pad = 40;
   return {
     x: (left + right) / 2,
     y: (top + bottom) / 2,
-    top: Math.max(16, top - 24 * base[view].scale),
-    rx: (right - left) * 0.56 + pad,
-    ry: (bottom - top) * 0.62 + pad,
+
+    rx: (right - left) * 0.55 + pad,
+    ry: (bottom - top) * 0.55 + pad,
   };
+}
+
+export type Halo = ReturnType<typeof clusterHalo>;
+
+export function haloBounds({ x, y, rx, ry }: Halo, name: string): Bounds {
+  const halfWidth = Math.max(rx, labelWidth(name) / 2);
+  return { left: x - halfWidth, right: x + halfWidth, top: y - ry - 18, bottom: y + ry };
+}
+
+export function labelWidth(name: string): number {
+  return 48 + Math.min(name.length, 24) * 8;
+}
+
+export function unionBounds(bounds: readonly Bounds[]): Bounds {
+  if (!bounds.length) return { left: -80, top: -70, right: 80, bottom: 70 };
+  return bounds.reduce((a, b) => ({
+    left: Math.min(a.left, b.left), right: Math.max(a.right, b.right),
+    top: Math.min(a.top, b.top), bottom: Math.max(a.bottom, b.bottom),
+  }));
 }
 
 export function curve(from: Point, to: Point, index: number): Point {

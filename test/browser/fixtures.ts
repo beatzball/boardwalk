@@ -52,11 +52,14 @@ async function freePort(): Promise<number> {
  * reaper ends it with that server if the test dies first. `env` defaults to
  * the server's own: the board reads that server's fleet.
  */
-export async function startBoard(roost: RoostServer, env: NodeJS.ProcessEnv = roost.env): Promise<StartedBoard> {
+export async function startBoard(
+  roost: RoostServer, env: NodeJS.ProcessEnv = roost.env, cwd = process.cwd(),
+): Promise<StartedBoard> {
   const port = await freePort();
   // The built server, as `npm run preview` starts it: nitro's entry with
   // NITRO_HOST set. `npm run test:browser` builds first.
   const child = spawn(process.execPath, ['dist/server/server/index.mjs'], {
+    cwd,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...env, NITRO_HOST: '127.0.0.1', PORT: String(port) },

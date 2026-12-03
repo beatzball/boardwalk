@@ -532,3 +532,16 @@ Stop hook records or clears the reply as each turn ends. roost's code says
 the same: `scripts/roost-agent-state`, in its Stop branch, appends a kept
 turn for each reply, and nothing there asks how the turn began.
 
+
+## Fleet map zoom (#117, 2026-12-03)
+
+The built board's SVG map, in headless Chromium 159.0.8154.6 on macOS 26.3
+at 1440 × 900, showed the 70-agent sample with 36 links. After 60 warmup
+frames, the test sampled 372 animation-frame intervals while cycling from
+105% to 320% of fit zoom. Working-node breathing and recent prompt and
+reply pulses were active. The median and 95th percentile were both 16.7 ms,
+with 0 of 372 intervals over 25 ms.
+
+Run `scripts/record-readme-map --review DIR` to repeat the measurement
+and capture the same layouts. This measures the desktop renderer with the
+sample stream and does not measure physical phone or trackpad performance.
