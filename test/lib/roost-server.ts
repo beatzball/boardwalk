@@ -235,6 +235,10 @@ export interface SpawnAgentOptions {
   acceptPrompts?: boolean;
   /** The window name, and the agent's folder name. Letters, digits, `-`. */
   name: string;
+  /** Override the displayed window name while keeping a filesystem-safe agent folder. */
+  windowName?: string;
+  /** Put the working directory inside the server's fake home so the board shows a tilde path. */
+  workFromHome?: boolean;
   /** What `roost identify` says. Default `claude`. */
   harness?: string;
   /** Default: a fresh UUID-shaped id that carries the run token. */
@@ -343,7 +347,8 @@ export class RoostServer {
     const sessionId = opts.sessionId ?? `${String(agentCount).padStart(8, '0')}-0000-4000-8000-${this.token}`;
     const agentDir = path.join(this.dir, 'agents', opts.name);
     if (existsSync(agentDir)) throw new Error(`an agent named ${opts.name} already exists on this server`);
-    const cwd = path.join(this.dir, 'work', opts.name);
+    const workRoot = opts.workFromHome ? path.join(this.dir, 'home') : this.dir;
+    const cwd = path.join(workRoot, 'work', opts.name);
     // Where Claude Code would keep it with CLAUDE_CONFIG_DIR set: one folder
     // per directory, named from the path with each `/` as `-`.
     const transcript = path.join(this.dir, 'claude/projects', cwd.replace(/[/.]/g, '-'), `${sessionId}.jsonl`);
@@ -390,7 +395,7 @@ export class RoostServer {
     const made = opts.captureExit
       ? await this.roost(['spawn', '--json', '--cwd', cwd, opts.name, ...target, process.execPath, FAKE_AGENT, agentDir])
       : await this.tmux([
-          'new-window', ...target, '-d', '-P', '-F', '#{pane_id}', '-n', opts.name, '-c', cwd, cmd.join(' '),
+          'new-window', ...target, '-d', '-P', '-F', '#{pane_id}', '-n', opts.windowName ?? opts.name, '-c', cwd, cmd.join(' '),
         ]);
     if (made.code !== 0) throw new Error(`starting ${opts.name} failed (${made.code}): ${made.stderr}`);
     const pane = opts.captureExit ? JSON.parse(made.stdout).pane : made.stdout.trim();

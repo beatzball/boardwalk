@@ -1,35 +1,12 @@
-import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, statSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { test as base, expect, type Browser, type Page } from '@playwright/test';
-import { startBoard, type StartedBoard } from './browser/fixtures.js';
+import { expect, type Browser, type Page } from '@playwright/test';
+import type { StartedBoard } from './browser/fixtures.js';
 import { expectShown } from './browser/visible.js';
-import { startRoostServer } from './lib/roost-server.js';
+import { encodeWebp, output, scratch, test, themes } from './lib/readme-capture.js';
 import { sampleStream } from './lib/sample-stream.js';
 
-const scratch = process.env.BOARDWALK_SCRATCH!;
-const output = process.env.BOARDWALK_CAPTURE_DIR!;
 const review = process.env.BOARDWALK_CAPTURE_MODE === 'review';
-const themes = ['dark', 'light'] as const;
-const test = base.extend<object, { board: StartedBoard }>({
-  board: [async ({}, use) => {
-    const directory = join(scratch, 'capture');
-    mkdirSync(directory);
-    const roost = await startRoostServer();
-    try {
-      execFileSync('git', ['-C', directory, 'init', '--quiet'], { env: roost.env });
-      cpSync(join(process.env.BOARDWALK_CAPTURE_ROOT!, 'dist'), join(directory, 'dist'), { recursive: true });
-      const board = await startBoard(roost, roost.env, directory);
-      try {
-        await use(board);
-      } finally {
-        await board.stop();
-      }
-    } finally {
-      await roost.stop();
-    }
-  }, { scope: 'worker' }],
-});
 
 const map = (page: Page) => page.getByRole('group', { name: 'Agents grouped by session' });
 const fit = (page: Page) => page.getByRole('button', { name: 'Fit all', exact: true });
@@ -118,14 +95,7 @@ async function record(page: Page, stream: Awaited<ReturnType<typeof sampleStream
   await expectShown(vertical(page));
   await expect(page.locator('.zoom-level')).toHaveText('100%');
 
-  mkdirSync(output, { recursive: true });
-  const file = join(output, `fleet-map-${theme}.webp`);
-  for (const quality of [76, 60, 45, 34]) {
-    execFileSync('img2webp', ['-loop', '0', '-lossy', '-q', String(quality), '-m', '4',
-      '-d', String(interval), ...frames, '-o', file], { cwd: directory, stdio: 'inherit' });
-    if (statSync(file).size <= 3_000_000) return;
-  }
-  throw new Error(`The ${theme} animation exceeds 3 MB`);
+  encodeWebp(`fleet-map-${theme}.webp`, directory, ['-d', String(interval), ...frames]);
 }
 
 async function measure(page: Page, stream: Awaited<ReturnType<typeof sampleStream>>) {
@@ -166,6 +136,8 @@ for (const theme of themes) {
           await record(page, stream, theme);
           return;
         }
+        // Each still needs the final camera pose, including when a glide passes 100% on its way there.
+        await page.emulateMedia({ reducedMotion: 'reduce' });
         await vertical(page).click();
         await releaseLabel(page).click();
         await expectShown(groupInspector(page));
@@ -177,8 +149,8 @@ for (const theme of themes) {
         await expect(page.locator('.zoom-level')).toHaveText('241%');
         await page.screenshot({ path: join(output, `${theme}-close.png`) });
 
-        await fit(page).click();
         await horizontal(page).click();
+        await fit(page).click();
         await expect(page.locator('.zoom-level')).toHaveText('100%');
         await zoom(page, 'out').click();
         await expect(page.locator('.zoom-level')).toHaveText('78%');
@@ -189,6 +161,7 @@ for (const theme of themes) {
         if (theme === 'dark') {
           await fit(page).click();
           await expect(page.locator('.zoom-level')).toHaveText('100%');
+          await page.emulateMedia({ reducedMotion: 'no-preference' });
           await measure(page, stream);
         }
       });
@@ -197,6 +170,7 @@ for (const theme of themes) {
 
 if (review) test('phone group inspector', async ({ browser, board }) => {
   await showSample(browser, board, 'dark', { width: 390, height: 844 }, async (page) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await releaseLabel(page).click();
     await expectShown(groupInspector(page));
     await expect(page.locator('.zoom-level')).toHaveText('188%');

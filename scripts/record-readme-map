@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Record a looping tour of the built fleet map using the isolated browser fixture.
+# Record a looping tour of the built fleet map or board using the isolated browser fixture.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
+view=map
+if [ "$#" -eq 1 ] && [ "$1" = "--board" ]; then
+  view=board
+  shift
+fi
 if [ "$#" -eq 2 ] && [ "$1" = "--review" ]; then
   mkdir -p "$2"
   output="$(cd "$2" && pwd -P)"
@@ -15,13 +20,14 @@ elif [ "$#" -eq 0 ]; then
   output="$root/docs/media"
   mode=record
 else
-  echo "usage: scripts/record-readme-map [--review OUTPUT_DIRECTORY]" >&2
+  echo "usage: scripts/record-readme-map [--board | --review OUTPUT_DIRECTORY]" >&2
   exit 2
 fi
 
 cd "$root"
 npm run build
 export BOARDWALK_CAPTURE_DIR="$output" BOARDWALK_CAPTURE_MODE="$mode" BOARDWALK_CAPTURE_ROOT="$root"
+export BOARDWALK_CAPTURE_VIEW="$view"
 # Expand scratch after with-canary has created it.
 # shellcheck disable=SC2016
 exec scripts/with-canary bash -c '

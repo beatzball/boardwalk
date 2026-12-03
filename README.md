@@ -11,6 +11,11 @@ are connected. The board runs locally and adapts to narrow screens.
 
 ## What works today
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/board-dark.webp">
+  <img src="docs/media/board-light.webp" alt="Compiler moves from Working to Needs you in the Attention column. The Build chip filters the board, then all sessions return and Compiler’s card detail opens and closes.">
+</picture>
+
 - The live board sorts agents into Attention, Idle, Waiting, Working, and
   Done. Session chips filter the board, and **Group by session** groups the
   cards within each column.
