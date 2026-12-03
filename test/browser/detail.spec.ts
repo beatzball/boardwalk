@@ -33,6 +33,7 @@
  */
 import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { serializeValue } from '@beatzball/litro/stream';
 import type { Browser, Locator, Page } from '@playwright/test';
 import { startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
 import { expect, startBoard, test, type StartedBoard } from './fixtures.js';
@@ -489,44 +490,53 @@ test('"Show earlier messages" is at the bottom, and adds the older messages belo
 
 test('earlier messages stay when a newer read ends after them (CI on PR #96)', async ({ browser }) => {
   const page = await open(browser);
-  await page.goto(`${board.url}/card/${await keyOf(reader)}`);
-  await expectNewestFirst(page, replyOf(readerTurns), promptOf(readerTurns));
-  await expect(live(page)).toHaveCount(1);
-  // The newest page is the last 50 turns; the page before it, 50 more.
-  const oldestShown = readerTurns - 49;
-
-  // Every read of the newest page is held until the earlier page has
-  // joined the view, so the read begins before the click and ends after
-  // it. The earlier page's read (it names `before`) goes through.
   let release!: () => void;
   const released = new Promise<void>((resolve) => (release = resolve));
-  let held = 0;
-  await page.route('**/__litro/action/**', async (route) => {
-    if (/\bbefore\b/.test(route.request().postData() ?? '')) return route.continue();
-    held += 1;
-    const response = await route.fetch();
-    await released;
-    await route.fulfill({ response });
-  });
+  try {
+    const key = await keyOf(reader);
+    await page.goto(`${board.url}/card/${key}`);
+    await expectNewestFirst(page, replyOf(readerTurns), promptOf(readerTurns));
+    await expect(live(page)).toHaveCount(1);
+    // The newest page is the last 50 turns; the page before it, 50 more.
+    const oldestShown = readerTurns - 49;
 
-  const n = await readerTurn();
-  await expect.poll(() => held, { message: 'a read of the newest page began' }).toBeGreaterThan(0);
-  const button = conversation(page).getByRole('button', { name: 'Show earlier messages' });
-  await button.scrollIntoViewIfNeeded();
-  await button.click();
-  await expect(message(page, replyOf(oldestShown - 1))).toHaveCount(1);
-  await expect(messages(page).getByRole('listitem').last()).toContainText(promptOf(oldestShown - 50));
+    // Hold the newest responses so a read begins before the click and ends
+    // after the earlier page joins the view. Earlier reads and the streaming
+    // feed pass through, so cleanup never waits for the feed to end.
+    const newestRequest = serializeValue([{ key }]);
+    let held = 0;
+    await page.route('**/__litro/action/**', async (route) => {
+      if (route.request().postData() !== newestRequest) return route.continue();
+      held += 1;
+      const response = await route.fetch();
+      await released;
+      await route.fulfill({ response });
+    });
 
-  // The newer read ends now: the new turn goes on top, and the earlier
-  // messages and their cursor stay.
-  release();
-  await expect(messages(page).getByRole('listitem').first()).toContainText(replyOf(n));
-  await expect(message(page, replyOf(oldestShown - 1))).toHaveCount(1);
-  await expect(messages(page).getByRole('listitem').last()).toContainText(promptOf(oldestShown - 50));
-  // The cursor stayed too: the next click reads on from there, to turn 1.
-  await button.click();
-  await expect(messages(page).getByRole('listitem').last()).toContainText(promptOf(Math.max(1, oldestShown - 100)));
-  await page.context().close();
+    const n = await readerTurn();
+    await expect.poll(() => held, { message: 'a read of the newest page began' }).toBeGreaterThan(0);
+    const button = conversation(page).getByRole('button', { name: 'Show earlier messages' });
+    await button.scrollIntoViewIfNeeded();
+    await button.click();
+    await expect(message(page, replyOf(oldestShown - 1))).toHaveCount(1);
+    await expect(messages(page).getByRole('listitem').last()).toContainText(promptOf(oldestShown - 50));
+
+    // The newer read ends now: the new turn goes on top, and the earlier
+    // messages and their cursor stay.
+    release();
+    await expect(messages(page).getByRole('listitem').first()).toContainText(replyOf(n));
+    await expect(message(page, replyOf(oldestShown - 1))).toHaveCount(1);
+    await expect(messages(page).getByRole('listitem').last()).toContainText(promptOf(oldestShown - 50));
+    // The cursor stayed too: the next click reads on from there, to turn 1.
+    await button.click();
+    await expect(messages(page).getByRole('listitem').last()).toContainText(promptOf(Math.max(1, oldestShown - 100)));
+  } finally {
+    // A follow-up read can still be fetching after the expected reply is
+    // visible. Drain all handlers before the context disposes their requests.
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+    await page.context().close();
+  }
 });
 
 test("roost's reply from an earlier turn stays in that turn's place, under the transcript's newer turn (#84)", async ({ browser }) => {
