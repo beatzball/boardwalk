@@ -1,9 +1,11 @@
-import type { Bounds, Point } from './layout.js';
+import { compactHalo, type Bounds, type Point } from './layout.js';
 
 interface Pose extends Point { scale: number }
 type Size = { width: number; height: number };
+export interface MapViewport { bounds: Bounds; compactRadius: Point }
 
 const maxZoom = 5.2;
+const mapTarget = '.node, .session';
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 function centre(bounds: Bounds): Point {
@@ -68,7 +70,7 @@ export class MapCamera {
   private gestureScale: number | null = null;
   private readonly wheelGesture = new WheelGesture();
   private readonly pointers = new Map<number, Point>();
-  private dragPointer: number | null = null;
+  private drag: { id: number; origin: Point; target: Element; threshold: number } | null = null;
   private overviewDrag: { id: number; point: Point } | null = null;
   private readonly events = new AbortController();
   private readonly reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -79,7 +81,15 @@ export class MapCamera {
   private readonly zoomIn: HTMLButtonElement;
   private readonly zoomOut: HTMLButtonElement;
 
-  constructor(private readonly map: SVGSVGElement, root: ShadowRoot) {
+  private dragged = false;
+  private handledTap = false;
+
+  constructor(
+    private readonly map: SVGSVGElement,
+    root: ShadowRoot,
+    private readonly onViewport: (view: MapViewport) => void,
+    private readonly onBackgroundClick: () => void,
+  ) {
     this.world = map.querySelector('.world')!;
     this.mini = root.querySelector('.overview-map')!;
     this.rectangle = this.mini.querySelector('.viewport')!;
@@ -88,9 +98,11 @@ export class MapCamera {
     this.zoomOut = root.querySelector('.zoom-out')!;
     const options = { signal: this.events.signal };
     map.addEventListener('wheel', this.wheel, { ...options, passive: false });
+    map.addEventListener('click', this.click, { ...options, capture: true });
     map.addEventListener('dblclick', this.doubleClick, options);
     map.addEventListener('pointerdown', this.pointerDown, options);
     map.addEventListener('pointermove', this.pointerMove, options);
+    map.addEventListener('pointerleave', this.pointerLeave, options);
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
       map.addEventListener(type, this.pointerUp, options);
       this.mini.addEventListener(type, this.overviewEnd, options);
@@ -130,6 +142,10 @@ export class MapCamera {
     this.move(fitPose(bounds, this.area, 2.35), true);
   }
 
+  frameGroups(bounds: Bounds): void {
+    this.move(fitPose(bounds, this.area, this.fitZoom * 1.88), true);
+  }
+
   reveal(point: Point): void {
     const { scale, x, y } = this.pose;
     const at = { x: x + point.x * scale, y: y + point.y * scale };
@@ -154,7 +170,28 @@ export class MapCamera {
   private paint(): void {
     const { x, y, scale } = this.pose;
     this.world.setAttribute('transform', `translate(${x.toFixed(3)} ${y.toFixed(3)}) scale(${scale.toFixed(5)})`);
-    const level = `${Math.round(scale / this.fitZoom * 100)}%`;
+    // Relative to fit, so a phone and a desktop start at the same level.
+    const ratio = scale / this.fitZoom;
+    const detail = ratio < 0.76 ? 'compact' : ratio < 2.13 ? 'middle' : 'close';
+    if (this.map.dataset.detail !== detail) this.map.dataset.detail = detail;
+    const bounds = {
+      left: -x / scale,
+      top: -y / scale,
+      right: (this.size.width - x) / scale,
+      bottom: (this.size.height - y) / scale,
+    };
+    const compactRadius = {
+      x: Math.max(compactHalo.rx, compactHalo.minRx / scale),
+      y: Math.max(compactHalo.ry, compactHalo.minRy / scale),
+    };
+    if (detail === 'compact') {
+      // Keep summary content legible even as the world under it shrinks.
+      this.world.style.setProperty('--summary-content-scale', String(Math.max(1, 1 / scale)));
+      this.world.style.setProperty('--summary-halo-x', String(compactRadius.x / compactHalo.rx));
+      this.world.style.setProperty('--summary-halo-y', String(compactRadius.y / compactHalo.ry));
+    }
+    this.onViewport({ bounds, compactRadius });
+    const level = `${Math.round(ratio * 100)}%`;
     if (this.output.value !== level) this.output.value = level;
     this.zoomIn.disabled = scale >= maxZoom - 0.001;
     this.zoomOut.disabled = scale <= this.minZoom + 0.001;
@@ -233,20 +270,36 @@ export class MapCamera {
   };
 
   private doubleClick = (event: MouseEvent): void => {
+    if (this.dragged) return;
     event.preventDefault();
     this.zoomAt(this.local(event.clientX, event.clientY), 1.45, true);
   };
 
+  private click = (event: MouseEvent): void => {
+    if ((this.dragged || this.handledTap) && event.detail > 0) {
+      // Swallow compatibility clicks after a captured drag or a handled tap.
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (!(event.target as Element).closest(mapTarget)) this.onBackgroundClick();
+  };
+
   private pointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
-    const overNode = (event.target as Element).closest('.node');
-    if (overNode && event.pointerType !== 'touch') return;
-    this.pointers.set(event.pointerId, this.local(event.clientX, event.clientY));
-    if (!overNode) {
-      this.dragPointer = event.pointerId;
-      this.map.setPointerCapture(event.pointerId);
+    const origin = this.local(event.clientX, event.clientY);
+    if (!this.pointers.size) {
+      this.dragged = false;
+      this.handledTap = false;
+      this.drag = {
+        id: event.pointerId, origin, target: event.target as Element,
+        threshold: event.pointerType === 'touch' ? 8 : 4,
+      };
     }
+    this.pointers.set(event.pointerId, origin);
     if (this.pointers.size === 2) {
+      this.dragged = true;
+      this.drag = null;
+      this.map.classList.remove('dragging');
       for (const id of this.pointers.keys()) this.map.setPointerCapture(id);
     }
   };
@@ -260,10 +313,21 @@ export class MapCamera {
       const other = [...this.pointers].find(([id]) => id !== event.pointerId)![1];
       const previous = distance(before, other);
       if (previous > 0) this.zoomAt(midpoint(before, other), distance(after, other) / previous, false, midpoint(after, other));
-    } else if (this.dragPointer === event.pointerId) {
-      this.map.classList.add('dragging');
-      this.pan(after.x - before.x, after.y - before.y);
+    } else if (this.drag?.id === event.pointerId) {
+      const from = this.dragged ? before : this.drag.origin;
+      if (!this.dragged) {
+        if (distance(from, after) < this.drag.threshold) return;
+        // Leave the original hit target alone until a tap becomes a drag.
+        this.dragged = true;
+        this.map.setPointerCapture(event.pointerId);
+        this.map.classList.add('dragging');
+      }
+      this.pan(after.x - from.x, after.y - from.y);
     }
+  };
+
+  private pointerLeave = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse' && !this.map.hasPointerCapture(event.pointerId)) this.pointerUp(event);
   };
 
   private pointerUp = (event: PointerEvent): void => {
@@ -271,9 +335,16 @@ export class MapCamera {
     // bubbled loss during transfer to the map leaves that finger active.
     if (event.type === 'lostpointercapture' && this.map.hasPointerCapture(event.pointerId)) return;
     this.pointers.delete(event.pointerId);
-    if (this.dragPointer === event.pointerId) {
-      this.dragPointer = null;
-      this.map.classList.remove('dragging');
+    const drag = this.drag;
+    if (drag?.id !== event.pointerId) return;
+    this.drag = null;
+    this.map.classList.remove('dragging');
+    // A tap can receive pointer-up without a synthesized click, especially
+    // just after a swipe. Route it to the same activation as a mouse click.
+    if (event.type === 'pointerup' && event.pointerType === 'touch' && !this.dragged &&
+      distance(drag.origin, this.local(event.clientX, event.clientY)) < drag.threshold) {
+      this.handledTap = true;
+      drag.target.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: event.shiftKey }));
     }
   };
 

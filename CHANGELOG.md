@@ -9,6 +9,10 @@ so here.
 
 ## [Unreleased]
 
+- Select fleet-map groups to see their agents and links, or Shift-select
+  several groups at once. The map shows group totals when zoomed out and
+  agent names and states up close (#118).
+
 - The fleet graph fills the window with a zoomable map, searchable agents and
   sessions, group filters, and an inspector that opens as a bottom sheet on
   phones (#117).

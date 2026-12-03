@@ -1,5 +1,6 @@
 import type { GraphEdge } from './data.js';
-import { ForceLayout, alongCurve, clusterHalo, curve, curvePath, type Point, type Scene } from './layout.js';
+import type { MapViewport } from './camera.js';
+import { ForceLayout, alongCurve, clusterHalo, curve, curvePath, labelWidth, type Point, type Scene } from './layout.js';
 
 export type Positions = ReadonlyMap<string, Point>;
 const flight = 2_400;
@@ -13,7 +14,9 @@ function transform(x: number, y: number): string {
 class MapDrawing {
   private readonly layout: ForceLayout;
   private readonly nodes: SVGGElement[];
-  private readonly halos: { ellipse: SVGEllipseElement; label: SVGGElement }[];
+  private readonly halos: { ellipse: SVGEllipseElement; label: SVGGElement; summary: SVGGElement }[];
+  private geometry: ReturnType<typeof clusterHalo>[];
+  private viewport: MapViewport | null = null;
   private readonly edges: { track: SVGPathElement; wake: SVGPathElement; pulse: SVGGElement }[];
   private readonly fired = new Map<string, string>();
   private stepsLeft = 95;
@@ -25,7 +28,9 @@ class MapDrawing {
     this.halos = [...svg.querySelectorAll('.session')].map((group) => ({
       ellipse: group.querySelector('ellipse')!,
       label: group.querySelector<SVGGElement>('.session-label')!,
+      summary: group.querySelector<SVGGElement>('.compact-summary')!,
     }));
+    this.geometry = scene.groups.map(({ members }) => clusterHalo(this.layout.points, members));
     this.edges = [...svg.querySelectorAll('.edge')].map((group) => ({
       track: group.querySelector<SVGPathElement>('.track')!,
       wake: group.querySelector<SVGPathElement>('.wake')!,
@@ -37,10 +42,30 @@ class MapDrawing {
     return new Map(this.layout.points.map(({ x, y }, index) => [this.scene.keys[index]!, { x, y }]));
   }
 
+  cull(viewport: MapViewport): void {
+    this.viewport = viewport;
+    const { bounds: view, compactRadius } = viewport;
+    // These tests use world coordinates only. Camera movement does not
+    // measure each SVG element or remove keyboard targets from the scene.
+    const outside = (x: number, y: number, rx: number, ry: number) =>
+      x + rx < view.left || x - rx > view.right || y + ry < view.top || y - ry > view.bottom;
+    this.nodes.forEach((node, index) => {
+      const { x, y } = this.layout.points[index]!;
+      node.toggleAttribute('data-offscreen', outside(x, y, 42, 42));
+      node.toggleAttribute('data-label-offscreen', outside(x, y + 34, 100, 18));
+    });
+    this.halos.forEach(({ label, summary }, index) => {
+      const { x, y, ry } = this.geometry[index]!;
+      label.toggleAttribute('data-offscreen', outside(x, y - ry, labelWidth(this.scene.groups[index]!.name) / 2, 14));
+      summary.toggleAttribute('data-offscreen', outside(x, y, compactRadius.x + 1, compactRadius.y + 1));
+    });
+  }
+
   frame(at: number, elapsed: number, edges: ReadonlyMap<string, GraphEdge>): boolean {
     // Hold picking targets still under the pointer and during keyboard
     // navigation. Prompt and reply signals can still follow the curves.
-    const held = this.svg.matches('.dragging') || this.svg.querySelector('.node:hover, .node:focus-visible') !== null;
+    const held = this.svg.matches('.dragging') ||
+      this.svg.querySelector('.node:hover, .node:focus-visible, .session:focus-visible') !== null;
     const signals = this.scene.links.map(({ id, source, target }) => {
       const edge = edges.get(id)!;
       const returning = edge.returnedAt !== null;
@@ -70,14 +95,17 @@ class MapDrawing {
         const { x, y } = points[index]!;
         node.setAttribute('transform', transform(x, y));
       });
-      this.halos.forEach(({ ellipse, label }, index) => {
+      this.halos.forEach(({ ellipse, label, summary }, index) => {
         const halo = clusterHalo(points, this.scene.groups[index]!.members);
+        this.geometry[index] = halo;
         ellipse.setAttribute('cx', halo.x.toFixed(2));
         ellipse.setAttribute('cy', halo.y.toFixed(2));
         ellipse.setAttribute('rx', halo.rx.toFixed(2));
         ellipse.setAttribute('ry', halo.ry.toFixed(2));
         label.setAttribute('transform', transform(halo.x, halo.y - halo.ry));
+        summary.setAttribute('transform', transform(halo.x, halo.y));
       });
+      if (this.viewport) this.cull(this.viewport);
     }
 
     this.scene.links.forEach(({ source, target }, index) => {
@@ -123,7 +151,6 @@ export class GraphMotion {
   private offset = 0;
   private paused = false;
   private scene: Scene | null = null;
-  private initial: Positions | null = null;
   private edges: ReadonlyMap<string, GraphEdge> = new Map();
 
   constructor(private readonly root: ShadowRoot) {
@@ -137,11 +164,16 @@ export class GraphMotion {
     return this.drawing?.positions();
   }
 
+  cull(viewport: MapViewport): void {
+    this.drawing?.cull(viewport);
+  }
+
   update(scene: Scene, initial: Positions, edges: ReadonlyMap<string, GraphEdge>, paused: boolean, at: number): void {
     this.offset = at - performance.now();
-    if (this.scene !== scene) this.drawing = null;
+    if (this.scene !== scene || !this.drawing) {
+      this.drawing = new MapDrawing(this.root.querySelector<SVGSVGElement>('.map')!, scene, initial);
+    }
     this.scene = scene;
-    this.initial = initial;
     this.edges = edges;
     this.paused = paused;
     this.sync();
@@ -169,9 +201,7 @@ export class GraphMotion {
   private frame = (now: number): void => {
     const elapsed = this.before === null ? 0 : Math.min(now - this.before, 50);
     this.before = now;
-    const drawing = this.drawing ??= new MapDrawing(
-      this.root.querySelector<SVGSVGElement>('.map')!, this.scene!, this.initial!,
-    );
+    const drawing = this.drawing!;
     if (drawing.frame(now + this.offset, elapsed, this.edges)) this.raf = requestAnimationFrame(this.frame);
     else this.stop();
   };

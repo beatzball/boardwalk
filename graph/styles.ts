@@ -119,7 +119,12 @@ export const graphStyles = css`
     stroke-width: 1;
     vector-effect: non-scaling-stroke;
   }
-  .session { pointer-events: none; }
+  .session { cursor: pointer; outline: none; }
+  .session-label { pointer-events: none; }
+  .session-tag { pointer-events: all; }
+  .session:is([aria-pressed=true], :hover, :focus-visible) .halo { fill-opacity: .09; stroke-opacity: .8; }
+  .session:is([aria-pressed=true], :focus-visible) .session-tag { stroke: var(--group-color); }
+  .world [data-dimmed] { opacity: .3; }
   .session-tag { fill: var(--bw-surface); stroke: var(--bw-line); stroke-width: 1; }
   .session-mark { fill: var(--group-color); }
   .session-name {
@@ -129,6 +134,15 @@ export const graphStyles = css`
     text-transform: uppercase;
   }
   .session-total { fill: var(--bw-muted); font: var(--bw-semibold) 10px var(--bw-mono); }
+  .compact-summary { display: none; }
+  .compact-halo { transform: scale(var(--summary-halo-x, 1), var(--summary-halo-y, 1)); }
+  .compact-content { transform: scale(var(--summary-content-scale, 1)); pointer-events: none; }
+  .compact-name { fill: var(--bw-ink); font: var(--bw-heavy) 12px var(--bw-font); }
+  .compact-count { fill: var(--node-color); font: var(--bw-bold) 10px var(--bw-mono); }
+  .compact-count:not(.working) .compact-dot { fill: none; stroke: var(--node-color); }
+  .map[data-detail=compact] :is(.session-halo, .session-label, .edge, .node) { display: none; }
+  .map[data-detail=compact] .compact-summary { display: block; }
+  .map [data-offscreen]:is(.session-label, .compact-summary) { visibility: hidden; }
   .working-gradient stop { stop-color: var(--bw-working); }
   .needs-you-gradient stop { stop-color: var(--bw-lit-needs-you); }
   .failed-gradient stop { stop-color: var(--bw-lit-failed); }
@@ -201,6 +215,20 @@ export const graphStyles = css`
   .node-label.secondary, .node-badge.secondary { display: none; }
   .node:is(:hover, :focus-visible) :is(.node-label, .node-badge).secondary { display: block; }
   :is(.needs-you, .failed) .node-label { fill: var(--node-color); }
+  .node-state {
+    display: none;
+    fill: var(--bw-muted);
+    stroke: var(--map-paper);
+    stroke-width: 2;
+    paint-order: stroke;
+    font: var(--bw-semibold) 7px var(--bw-mono);
+    transform: translateY(-10px);
+  }
+  .map[data-detail=close] :is(.node-label, .node-state) { display: block; }
+  .map[data-detail=close] .node-label { font-size: 9px; stroke-width: 2; transform: translateY(-6px); }
+  /* Keep the transparent keyboard target when skipping paint for an offscreen node. */
+  .node[data-offscreen] > :not(.target),
+  .node[data-label-offscreen] > :is(.node-label, .node-state) { visibility: hidden; }
 
   .paused .pulse, .paused .wake { display: none; }
   .paused .glow { animation-play-state: paused; }
@@ -427,6 +455,35 @@ export const graphStyles = css`
   .connections .external-sender { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   .connections button span { color: var(--bw-muted); }
   .connections button:hover strong, .activity button:hover strong { text-decoration: underline; }
+
+  .group-inspector > h2 { margin-bottom: 12px; font-size: 20px; }
+  .inspector-group + .inspector-group { border-top: 1px solid var(--bw-line); margin-top: 15px; padding-top: 15px; }
+  .group-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--bw-line);
+    border-radius: 999px;
+    padding: 4px 8px;
+    color: var(--bw-muted);
+    font: var(--bw-semibold) 11px var(--bw-mono);
+  }
+  .detail-counts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--bw-line);
+    border: 1px solid var(--bw-line);
+    border-radius: 7px;
+    overflow: hidden;
+    margin-top: 12px;
+  }
+  .detail-counts > div { display: grid; justify-items: center; padding: 5px 3px; background: var(--bw-surface); }
+  .detail-counts dt { color: var(--bw-muted); font-size: 10px; text-align: center; }
+  .detail-counts dd { display: flex; align-items: center; gap: 5px; grid-row: 1; font: var(--bw-bold) 14px var(--bw-mono); }
+  .group-agents { max-height: 184px; overflow: auto; scrollbar-width: thin; }
+  .group-inspector li + li { border-top: 1px solid var(--bw-line); }
+  .group-agents strong { display: inline-flex; align-items: center; gap: 6px; }
 
   .map-footer { z-index: 2; left: var(--control-inset); bottom: 18px; }
   .activity-drawer { width: max-content; max-width: min(310px, 42vw); }

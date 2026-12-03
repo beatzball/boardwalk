@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Locator, type Page } from '@playwright/test';
+import { type CDPSession, type Locator, type Page } from '@playwright/test';
 import { sampleStream } from '../lib/sample-stream.js';
 import { test, expect, startBoard } from './fixtures.js';
 import { expectShown } from './visible.js';
@@ -54,7 +54,7 @@ test('a roost send lights a link to the working receiver and its reply travels b
   await sender.run(`send ${JSON.stringify([to.roost_id, 'external-job', 'Check it again.'])}`);
   await expectShown(receiverWorking);
   await expectShown(page.getByText('external-job', { exact: true }).and(page.locator('.external-sender strong')));
-  await expect(map.getByRole('button')).toHaveCount(2);
+  await expect(map.getByRole('button').and(map.locator('.node'))).toHaveCount(2);
 
   // A matching check must fail if the renderer hides the nodes.
   const planted = page.locator('svg.map').getByRole('button', {
@@ -229,17 +229,15 @@ sampleTest('Tab brings a clipped agent into view without opening the inspector',
   const marker = agent.locator('.dot');
   const zoomAway = async () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.getByRole('searchbox').fill('Release');
+    await page.getByRole('searchbox').fill('Research');
     await page.getByRole('searchbox').press('Enter');
     await expect(marker).not.toBeInViewport();
-    await page.getByRole('link', { name: 'boardwalk', exact: true }).focus();
+    await map.getByRole('button', { name: 'Research group', exact: true }).focus();
   };
   const check = () => expectShown(marker, { timeout: 800 });
 
   await zoomAway();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  // The motion button precedes the map in the tab order in this mode.
-  await page.getByRole('button', { name: 'Pause motion' }).focus();
   await page.keyboard.press('Tab');
   await expect(agent).toBeFocused();
   await check();
@@ -257,7 +255,7 @@ sampleTest('Tab brings a clipped agent into view without opening the inspector',
   });
   await page.keyboard.press('Tab');
   await expect(agent).toBeFocused();
-  await controlFails(check, /toBeInViewport/);
+  await controlFails(check, /toBeInViewport|toBeVisible/);
 });
 
 sampleTest('fit all brings every group into view', async ({ page, sample }) => {
@@ -287,7 +285,7 @@ sampleTest('a chip shows only its group', async ({ page, sample }) => {
   const check = async () => {
     await expectShown(gate, { timeout: 800 });
     await expect(control).toBeHidden({ timeout: 500 });
-    await expect(map.getByRole('button')).toHaveCount(14);
+    await expect(map.getByRole('button').and(map.locator('.node'))).toHaveCount(14);
   };
   await check();
   await fitOf(page).click();
@@ -336,7 +334,7 @@ sampleTest('the reduced-motion phone renders the full sample and opens a bottom 
   const map = mapOf(page);
   const lead = map.getByRole('button', { name: /^Survey lead, Working, Research/ });
   const frozen = await lead.getAttribute('transform');
-  const agents = map.getByRole('button');
+  const agents = map.getByRole('button').and(map.locator('.node'));
   await expect(agents).toHaveCount(70);
   for (const agent of await agents.all()) await expectShown(agent);
   await expect(map.locator('.pulse').first()).toBeHidden();
@@ -360,3 +358,234 @@ sampleTest('the reduced-motion phone renders the full sample and opens a bottom 
   await panel.evaluate((element) => element.setAttribute('style', 'bottom: 25px'));
   await controlFails(check, /toBeCloseTo/);
 });
+
+sampleTest('selecting a group dims its neighbors and shows its agents and links', async ({ page, sample }) => {
+  void sample;
+  const map = mapOf(page);
+  const release = map.getByRole('button', { name: 'Release group', exact: true });
+  const control = map.getByRole('button', { name: 'Control group', exact: true });
+  const inspector = page.getByRole('region', { name: 'Release', exact: true });
+  await release.locator('.session-tag').click();
+  await page.getByRole('button', { name: 'Zoom out', exact: true }).click();
+
+  const check = async () => {
+    await expectShown(inspector, { timeout: 800 });
+    await expectShown(control.locator('.session-halo'), { timeout: 800 });
+    await expect(control).toHaveCSS('opacity', '0.3', { timeout: 500 });
+    await expect(release).toHaveCSS('opacity', '1');
+    await expectShown(map.getByRole('img', { name: 'Coordinator to Release gate, prompt' }).locator('.track'));
+    const agents = inspector.getByRole('list', { name: 'Agents', exact: true });
+    await expectShown(agents.getByRole('button').first());
+    await expect(agents.getByRole('button').first()).toHaveText('Release gateNeeds you');
+    await expectShown(inspector.getByRole('button', { name: 'Control 1 link', exact: true }));
+  };
+  await check();
+  await control.evaluate((group) => group.removeAttribute('data-dimmed'));
+  await controlFails(check, /toHaveCSS/);
+
+  // A background click clears selection without changing the filter.
+  await map.dispatchEvent('click');
+  await expect(inspector).toBeHidden();
+  await expectShown(page.getByRole('button', { name: 'All groups 70', exact: true, pressed: true }));
+});
+
+sampleTest('Shift-select keeps two groups in the inspector', async ({ page, sample }) => {
+  void sample;
+  await page.getByRole('button', { name: 'Show groups vertically' }).click();
+  const card = page.getByRole('region', { name: 'Groups', exact: true });
+  const release = card.getByRole('button', { name: /^Release 14/ });
+  const build = card.getByRole('button', { name: /^Build 14/ });
+  const inspector = page.getByRole('region', { name: '2 groups selected', exact: true });
+  const check = async () => {
+    await expectShown(inspector, { timeout: 800 });
+    for (const name of ['Release', 'Build']) {
+      const heading = inspector.getByRole('heading', { name, exact: true });
+      await heading.scrollIntoViewIfNeeded();
+      await expectShown(heading);
+    }
+    await expect(release).toHaveAttribute('aria-pressed', 'true');
+    await expect(build).toHaveAttribute('aria-pressed', 'true');
+  };
+
+  await release.click();
+  await build.click({ modifiers: ['Shift'] });
+  await check();
+  await build.click();
+  await controlFails(check, /toHaveCount|toBeVisible/);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('region', { name: 'Build', exact: true })).toBeHidden();
+});
+
+sampleTest('the map shows compact summaries, nodes and links, then names and states as it zooms', async ({ page, sample }) => {
+  void sample;
+  const map = mapOf(page);
+  const coordinator = map.getByRole('button', { name: /^Coordinator, Working,/ });
+  const control = map.getByRole('button', { name: 'Control group', exact: true });
+  const marker = coordinator.locator('.dot');
+  const compact = control.locator('.compact-summary');
+  const zoomOut = page.getByRole('button', { name: 'Zoom out', exact: true });
+  const zoomIn = page.getByRole('button', { name: 'Zoom in', exact: true });
+  const plant = (detail: string) => map.evaluate((element, value) => element.setAttribute('data-detail', value), detail);
+
+  const middle = async () => {
+    await expectShown(marker, { timeout: 800 });
+    await expectShown(map.getByRole('img', { name: 'Coordinator to Compiler, prompt' }).locator('.track'));
+    await expect(coordinator.locator('.node-state')).toBeHidden();
+  };
+  await middle();
+  await plant('compact');
+  await controlFails(middle, /toHaveCount|toBeVisible/);
+  await fitOf(page).click();
+
+  const far = async () => {
+    await expectShown(compact.locator('.compact-name'), { timeout: 800 });
+    await expectShown(compact.locator('.compact-count.working text'), { timeout: 800 });
+    await expect(compact.locator('.compact-count.working text')).toHaveText('5');
+    await expect(marker).toBeHidden();
+  };
+  await zoomOut.click();
+  await zoomOut.click();
+  await far();
+  await plant('middle');
+  await controlFails(far, /toBeVisible/);
+  await fitOf(page).click();
+
+  const close = async () => {
+    await expectShown(coordinator.locator('.node-label'), { timeout: 800 });
+    await expectShown(coordinator.locator('.node-state'), { timeout: 800 });
+    await expect(coordinator.locator('.node-state')).toHaveText('Working');
+  };
+  for (let i = 0; i < 5; i++) await zoomIn.click();
+  await close();
+
+  // Offscreen nodes and labels skip paint. Fit reveals the same targets again.
+  const remote = map.getByRole('button', { name: /^Release gate, Needs you,/ });
+  const remoteGroup = map.getByRole('button', { name: 'Release group', exact: true });
+  await expect(remote).toHaveAttribute('data-offscreen', '');
+  await expect(remote.locator('.dot')).toBeHidden();
+  await expect(remoteGroup.locator('.session-label')).toBeHidden();
+  await plant('middle');
+  await controlFails(close, /toBeVisible/);
+  await fitOf(page).click();
+  await expectShown(remote.locator('.dot'));
+});
+
+for (const target of ['a halo with a mouse', 'a compact group with touch', 'an agent with a mouse'] as const) {
+  sampleTest(`dragging ${target} pans and a click or tap still selects`, async ({ page, sample }) => {
+    void sample;
+    const map = mapOf(page);
+    const touch = target === 'a compact group with touch';
+    const agent = target === 'an agent with a mouse';
+    let cdp: CDPSession | undefined;
+    if (touch) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+      const zoomOut = page.getByRole('button', { name: 'Zoom out', exact: true });
+      await zoomOut.click();
+      await zoomOut.click();
+      await expect(map).toHaveAttribute('data-detail', 'compact');
+    }
+
+    const group = map.getByRole('button', { name: 'Release group', exact: true });
+    const node = map.getByRole('button', { name: /^Release gate, Needs you,/ });
+    const shape = agent ? node.locator('.dot') : group.locator(touch ? '.compact-halo' : '.session-halo');
+    const inspector = page.getByRole('region', { name: agent ? 'Release gate' : 'Release', exact: true });
+    const pointOn = (box: { x: number; y: number; width: number; height: number }) =>
+      ({ x: box.x + box.width * (agent ? 0.5 : touch ? 0.25 : 0.06), y: box.y + box.height / 2 });
+    const checkHit = async (point: { x: number; y: number }) => {
+      expect(await shape.evaluate((element, { x, y }) => {
+        const hit = (element.getRootNode() as ShadowRoot).elementFromPoint(x, y);
+        return element.classList.contains('dot') ? hit?.closest('.node') === element.closest('.node') : hit === element;
+      }, point)).toBe(true);
+    };
+
+    const drag = async () => {
+      await expectShown(shape);
+      const box = (await shape.boundingBox())!;
+      const start = pointOn(box);
+      await checkHit(start);
+      const end = { x: start.x + 60, y: start.y + 25 };
+      if (cdp) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [end] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        await page.mouse.move(end.x, end.y, { steps: 3 });
+        await page.mouse.up();
+      }
+      return box;
+    };
+
+    const checkPan = async (before: { x: number; y: number; width: number }) => {
+      await expectShown(shape, { timeout: 800 });
+      const after = (await shape.boundingBox())!;
+      expect(after.width).toBeCloseTo(before.width, 0);
+      expect(after.x).toBeCloseTo(before.x + 60, 0);
+      expect(after.y).toBeCloseTo(before.y + 25, 0);
+    };
+
+    await checkPan(await drag());
+    await expect(inspector).toBeHidden();
+    const point = pointOn((await shape.boundingBox())!);
+    await checkHit(point);
+    if (cdp) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      await page.mouse.click(point.x, point.y);
+    }
+    await expectShown(inspector);
+
+    // Reset to the same map view, then plant a pointer that cannot move it.
+    await page.keyboard.press('Escape');
+    await fitOf(page).click();
+    if (touch) {
+      const zoomOut = page.getByRole('button', { name: 'Zoom out', exact: true });
+      await zoomOut.click();
+      await zoomOut.click();
+    }
+    await map.evaluate((element) => {
+      for (const name of ['pointermove', 'click']) {
+        element.addEventListener(name, (event) => event.stopImmediatePropagation(), { capture: true });
+      }
+    });
+    const before = await drag();
+    await controlFails(() => checkPan(before), /toBeCloseTo/);
+  });
+}
+
+for (const width of [390, 1440]) {
+  sampleTest(`compact group text stays readable while zooming out at ${width}px`, async ({ page, sample }) => {
+    void sample;
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const map = mapOf(page);
+    const names = map.locator('.compact-name');
+    const counts = map.locator('.compact-count text');
+    const zoomOut = page.getByRole('button', { name: 'Zoom out', exact: true });
+    const checkSize = async () => {
+      await expectShown(names.first(), { timeout: 800 });
+      await expectShown(counts.first(), { timeout: 800 });
+      for (const [labels, minimum] of [[names, 11], [counts, 10]] as const) {
+        const sizes = await labels.evaluateAll((elements) => elements.map((element) => {
+          const scale = (element as SVGGraphicsElement).getScreenCTM()!.a;
+          return Math.round(parseFloat(getComputedStyle(element).fontSize) * scale * 100) / 100;
+        }));
+        expect(Math.min(...sizes)).toBeGreaterThanOrEqual(minimum);
+      }
+    };
+
+    await zoomOut.click();
+    await zoomOut.click();
+    await expect(map).toHaveAttribute('data-detail', 'compact');
+    await checkSize();
+    await zoomOut.click();
+    await checkSize();
+    await map.locator('.world').evaluate((element) => {
+      (element as SVGGraphicsElement).style.setProperty('--summary-content-scale', '1');
+    });
+    await controlFails(checkSize, /toBeGreaterThanOrEqual/);
+  });
+}

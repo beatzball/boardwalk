@@ -10,7 +10,7 @@ import { graphStyles } from '../graph/styles.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { emptyGraph, stateLabels, type GraphNode, type GraphSnapshot } from '../graph/data.js';
 import { decodeGraph, loadGraph, parseGraph } from '../graph/page-data.js';
-import { clusterHalo, curve, curvePath, equilibrium, freshness, haloBounds, labelWidth, makeScene, pointsOf, unionBounds } from '../graph/layout.js';
+import { clusterHalo, compactHalo, curve, curvePath, equilibrium, freshness, haloBounds, labelWidth, makeScene, pointsOf, unionBounds } from '../graph/layout.js';
 import { MapCamera, overviewPose, overviewSize } from '../graph/camera.js';
 import { GraphMotion, type Positions } from '../graph/motion.js';
 
@@ -23,6 +23,7 @@ export const pageData = definePageData(async (event) => ({
 const EMPTY = emptyGraph();
 const primaryStates: readonly Chip[] = ['working', 'needs-you', 'done', 'idle'];
 const layoutKey = 'boardwalk:fleet-map:group-layout';
+type MapGroup = ReturnType<typeof makeScene>['groups'][number];
 
 function tally(nodes: readonly GraphNode[]) {
   const counts = new Map(primaryStates.map((chip) => [chip, 0]));
@@ -33,8 +34,12 @@ function tally(nodes: readonly GraphNode[]) {
   return counts;
 }
 
-function abbreviated(name: string): string {
-  return name.length > 24 ? `${name.slice(0, 23)}…` : name;
+function abbreviated(name: string, limit = 24): string {
+  return name.length > limit ? `${name.slice(0, limit - 1)}…` : name;
+}
+
+function attentionRank({ chip }: GraphNode): number {
+  return chip === 'needs-you' || chip === 'waiting' || chip === 'failed' ? 0 : 1;
 }
 
 function marker(state: GraphNode['chip']) {
@@ -93,7 +98,8 @@ export class GraphPage extends LitroPage {
   private camera: MapCamera | null = null;
   private resize: ResizeObserver | null = null;
   private observedInspector: Element | null = null;
-  private pendingFrame: { group: string } | { agent: string; zoom: boolean } | { fit: true } | null = null;
+  private pendingFrame: { group: string } | { groups: string[] } | { agent: string; zoom: boolean } | { fit: true } | null = null;
+  @state() private selectedGroups: string[] = [];
   @state() private filter = NO_FILTER;
   @state() private vertical = false;
   @state() private collapsed = false;
@@ -165,7 +171,8 @@ export class GraphPage extends LitroPage {
     if (isServer || !this.isConnected) return;
     const root = this.shadowRoot!;
     if (!this.camera) {
-      this.camera = new MapCamera(root.querySelector('.map')!, root);
+      this.camera = new MapCamera(root.querySelector('.map')!, root,
+        (view) => this.motion?.cull(view), () => this.closeInspector());
       this.resize = new ResizeObserver(this.measure);
       for (const selector of ['main', '.group-card', '.top-controls', '.status-counts']) {
         this.resize.observe(root.querySelector(selector)!);
@@ -190,6 +197,11 @@ export class GraphPage extends LitroPage {
       else if ('group' in frame) {
         const group = this.scene.groups.find(({ name }) => name === frame.group);
         if (group) this.camera.frameBounds(haloBounds(clusterHalo(this.positions(), group.members), group.name));
+      } else if ('groups' in frame) {
+        const points = this.positions();
+        const bounds = this.scene.groups.filter(({ name }) => frame.groups.includes(name))
+          .map(({ name, members }) => haloBounds(clusterHalo(points, members), name));
+        if (bounds.length) this.camera.frameGroups(unionBounds(bounds));
       } else {
         const point = (this.motion.positions() ?? this.initial).get(frame.agent);
         if (point && frame.zoom) {
@@ -272,23 +284,39 @@ export class GraphPage extends LitroPage {
     if (!agent) return;
     if (!sessionShown(this.filter, agent.session)) this.filter = NO_FILTER;
     this.pendingFrame = { agent: id, zoom };
+    this.selectedGroups = [];
     this.selected = id;
     this.requestUpdate();
   }
 
   private closeInspector(): void {
+    this.pendingFrame = null;
     this.selected = null;
+    if (this.selectedGroups.length) this.selectedGroups = [];
+  }
+
+  private selectGroup(name: string, add: boolean): void {
+    const names = add ? this.selectedGroups.filter((group) => this.scene.groups.some(({ name }) => name === group)) : [];
+    if (!names.includes(name)) names.push(name);
+    if (!sessionShown(this.filter, name)) this.filter = NO_FILTER;
+    this.selected = null;
+    this.selectedGroups = names;
+    this.pendingFrame = { groups: names };
   }
 
   private setFilter(name?: string): void {
     this.filter = name === undefined ? NO_FILTER : toggled(this.filter, name);
     const selected = this.graph().nodes.find(({ key }) => key === this.selected);
     if (selected && !sessionShown(this.filter, selected.session)) this.closeInspector();
+    this.selectedGroups = this.selectedGroups.filter((group) => sessionShown(this.filter, group));
     this.pendingFrame = { fit: true };
   }
 
   private fitAll(): void {
-    if (this.filter.only) this.setFilter();
+    if (this.selectedGroups.length) {
+      this.closeInspector();
+      this.setFilter();
+    } else if (this.filter.only) this.setFilter();
     else this.camera?.fit();
   }
 
@@ -326,7 +354,7 @@ export class GraphPage extends LitroPage {
     const input = root.querySelector<HTMLInputElement>('.search input')!;
     const editing = event.composedPath().some((node) => node instanceof HTMLElement &&
       (node.isContentEditable || node.matches('input, textarea, select')));
-    if (event.key === 'Escape' && (this.query || this.selected)) {
+    if (event.key === 'Escape' && (this.query || this.selected || this.selectedGroups.length)) {
       event.preventDefault();
       if (this.query) this.query = '';
       else this.closeInspector();
@@ -358,7 +386,27 @@ export class GraphPage extends LitroPage {
     }
   }
 
-  private renderMap(graph: GraphSnapshot, selected: string | null) {
+  private renderGroupSummary(group: MapGroup, graph: GraphSnapshot, x: number, y: number) {
+    const counts = [...tally(group.members.map((index) => graph.nodes[index]!))];
+    const firstRow = 10 - (Math.ceil(counts.length / 4) - 1) * 6;
+    return svg`
+      <g class=${`compact-summary shade-${group.slot % 5}`} transform=${`translate(${x} ${y})`}>
+        <ellipse class="halo compact-halo" rx=${compactHalo.rx} ry=${compactHalo.ry}/>
+        <g class="compact-content">
+          <text class="compact-name" text-anchor="middle" y=${firstRow - 12}>${abbreviated(group.name, 13)}</text>
+          ${counts.map(([chip, count], i) => svg`
+            <g class=${`compact-count ${chip}`} aria-label=${`${count} ${stateLabels[chip]}`}
+              transform=${`translate(${(i % 4 - 1.5) * 17} ${Math.floor(i / 4) * 11 + firstRow})`}>
+              ${chip === 'needs-you' || chip === 'failed' ? svg`<path d="M-4 -7 -1.5 -4.5 -4 -2 -6.5 -4.5Z"/>`
+                : chip === 'done' ? svg`<rect x="-6" y="-6.5" width="4" height="4" rx=".6"/>`
+                : svg`<circle class="compact-dot" cx="-4" cy="-4.5" r="2"/>`}
+              <text x="1">${count}</text>
+            </g>`)}
+        </g>
+      </g>`;
+  }
+
+  private renderMap(graph: GraphSnapshot, selected: string | null, picked: ReadonlySet<string>) {
     const positions = pointsOf(this.scene, this.initial);
     const bounds = unionBounds(this.groupBounds().map((group) => group.bounds));
     // The server centers a padded viewBox. Once measured, the camera uses
@@ -380,18 +428,34 @@ export class GraphPage extends LitroPage {
             </radialGradient>`)}
         </defs>
         <g class="world">
-          ${repeat(this.scene.groups, ({ name }) => name, ({ name, members, slot }) => {
+          ${repeat(this.scene.groups, ({ name }) => name, (group) => {
+            const { name, members, slot } = group;
             const halo = clusterHalo(positions, members);
             const width = labelWidth(name);
             return svg`
-              <g class="session shade-${slot % 5} ${sessionShown(this.filter, name) ? '' : 'filtered'}">
-                <ellipse class="halo" cx=${halo.x} cy=${halo.y} rx=${halo.rx} ry=${halo.ry}/>
+              <g class="session shade-${slot % 5} ${sessionShown(this.filter, name) ? '' : 'filtered'}"
+                role="button" tabindex="0" aria-label=${`${name} group`} aria-pressed=${picked.has(name)}
+                ?data-dimmed=${picked.size > 0 && !picked.has(name)}
+                @click=${(event: MouseEvent) => this.selectGroup(name, event.shiftKey)}
+                @keydown=${(event: KeyboardEvent) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    this.selectGroup(name, event.shiftKey);
+                  }
+                }}
+                @focus=${(event: FocusEvent) => {
+                  if (!(event.currentTarget as Element).matches(':focus-visible')) return;
+                  const current = clusterHalo(this.positions(), members);
+                  this.camera?.reveal({ x: current.x, y: current.y });
+                }}>
+                <ellipse class="halo session-halo" cx=${halo.x} cy=${halo.y} rx=${halo.rx} ry=${halo.ry}/>
                 <g class="session-label" transform=${`translate(${halo.x} ${halo.y - halo.ry})`}>
                   <rect class="session-tag" x=${-width / 2} y="-13" width=${width} height="26" rx="5"/>
                   <circle class="session-mark" cx=${-width / 2 + 11} r="3"/>
                   <text class="session-name" x=${-width / 2 + 21} y="4">${abbreviated(name)}</text>
                   <text class="session-total" x=${width / 2 - 9} y="4" text-anchor="end">${members.length}</text>
                 </g>
+                ${this.renderGroupSummary(group, graph, halo.x, halo.y)}
               </g>`;
           })}
           ${repeat(this.scene.links, ({ id }) => id, ({ id, source, target }, index) => {
@@ -401,7 +465,7 @@ export class GraphPage extends LitroPage {
             const d = curvePath(start, curve(start, end, index), end);
             const sender = byKey.get(edge.from!)!;
             const receiver = byKey.get(edge.to)!;
-            const related = selected === edge.from || selected === edge.to;
+            const related = selected === edge.from || selected === edge.to || picked.has(sender.session) || picked.has(receiver.session);
             const visible = sessionShown(this.filter, sender.session) && sessionShown(this.filter, receiver.session);
             return svg`
               <g class="edge ${edge.kind} ${related ? 'related' : ''} ${visible ? '' : 'filtered'}"
@@ -420,6 +484,7 @@ export class GraphPage extends LitroPage {
                 transform=${`translate(${x.toFixed(2)} ${y.toFixed(2)})`} role="button" tabindex="0"
                 aria-label=${`${node.name}, ${stateLabels[node.chip]}, ${node.session}, ${harnessText(node.harness ?? null)}`}
                 aria-pressed=${node.key === selected}
+                ?data-dimmed=${picked.size > 0 && !picked.has(node.session)}
                 @focus=${(event: FocusEvent) => this.revealFocusedNode(event, node.key)}
                 @click=${() => this.select(node.key)} @keydown=${(event: KeyboardEvent) => this.onNodeKey(event, node.key)}>
                 <circle class="target" r="19"/>
@@ -427,6 +492,7 @@ export class GraphPage extends LitroPage {
                 ${marker(node.chip)}
                 <g class="node-badge ${showLabel ? '' : 'secondary'}" transform=${badgeAt(node.chip)}>${harnessMark(node.harness ?? null)}</g>
                 <text class="node-label ${showLabel ? '' : 'secondary'}" text-anchor="middle" y="29">${abbreviated(node.name)}</text>
+                <text class="node-state" text-anchor="middle" y="44">${stateLabels[node.chip]}</text>
               </g>`;
           })}
         </g>
@@ -495,14 +561,73 @@ export class GraphPage extends LitroPage {
       </section>`;
   }
 
+  private renderGroupSelection(graph: GraphSnapshot, groups: readonly MapGroup[], byKey: Map<string, GraphNode>) {
+    if (!groups.length) return null;
+    return html`
+      <section class="surface panel selection-panel" aria-labelledby="selected-heading">
+        <div class="inspector-header">
+          <span class="eyebrow">${groups.length === 1 ? 'Selected group' : 'Selected groups'}</span>
+          <button class="icon-button" type="button" aria-label="Close inspector" title="Close inspector (Esc)"
+            @click=${this.closeInspector}>×</button>
+        </div>
+        <div class="inspector-body group-inspector">
+          ${groups.length > 1 ? html`<h2 id="selected-heading">${groups.length} groups selected</h2>` : null}
+          ${groups.map(({ name, members, slot }) => {
+            const nodes = members.map((index) => graph.nodes[index]!);
+            const peers = new Map<string, number>();
+            for (const edge of graph.edges) {
+              const from = edge.from === null ? undefined : byKey.get(edge.from)?.session;
+              const to = byKey.get(edge.to)?.session;
+              const peer = from === name ? to : to === name ? from : undefined;
+              if (peer !== undefined && peer !== name) peers.set(peer, (peers.get(peer) ?? 0) + 1);
+            }
+            return html`
+              <section class="inspector-group shade-${slot % 5}">
+                <div class="agent-heading">
+                  ${groups.length === 1 ? html`<h2 id="selected-heading">${name}</h2>` : html`<h3>${name}</h3>`}
+                  <span class="group-pill"><i class="group-mark"></i>${nodes.length} ${nodes.length === 1 ? 'agent' : 'agents'}</span>
+                </div>
+                <dl class="detail-counts" aria-label="Agent states">
+                  ${[...tally(nodes)].map(([chip, count]) => html`
+                    <div class=${chip}><dt>${stateLabels[chip]}</dt><dd><i class="state-mark"></i>${count}</dd></div>`)}
+                </dl>
+                <div class="connections">
+                  <h3>Connected groups <span>${peers.size}</span></h3>
+                  ${peers.size ? html`<ul aria-label="Connected groups">
+                    ${[...peers].sort((a, b) => b[1] - a[1]).map(([peer, count]) => html`
+                      <li><button type="button" @click=${(event: MouseEvent) => this.selectGroup(peer, event.shiftKey)}>
+                        <strong>${peer}</strong><span>${count} ${count === 1 ? 'link' : 'links'}</span>
+                      </button></li>`)}
+                  </ul>` : html`<p>No connected groups.</p>`}
+                </div>
+                <div class="connections">
+                  <h3>Agents <span>${nodes.length}</span></h3>
+                  <ul class="group-agents" aria-label="Agents" tabindex="0">
+                    ${nodes.sort((a, b) => attentionRank(a) - attentionRank(b)).map((node) => html`
+                      <li><button type="button" class=${node.chip} @click=${() => this.select(node.key, true)}>
+                        <strong><i class="state-mark"></i>${node.name}</strong><span>${stateLabels[node.chip]}</span>
+                      </button></li>`)}
+                  </ul>
+                </div>
+              </section>`;
+          })}
+        </div>
+      </section>`;
+  }
+
   private renderGroups(graph: GraphSnapshot) {
     const groupButton = (name?: string, vertical = false) => {
       const group = this.scene.groups.find((group) => group.name === name);
       const nodes = group ? group.members.map((index) => graph.nodes[index]!) : graph.nodes;
       return html`
         <button type="button" class="group-chip ${group ? `shade-${group.slot % 5}` : ''}"
-          aria-pressed=${name === undefined ? !this.filter.only : sessionSelected(this.filter, name)}
-          @click=${() => this.setFilter(name)}>
+          aria-pressed=${name === undefined ? !this.filter.only && (!vertical || !this.selectedGroups.length)
+            : vertical ? this.selectedGroups.includes(name) : sessionSelected(this.filter, name)}
+          @click=${(event: MouseEvent) => {
+            if (!vertical) this.setFilter(name);
+            else if (name === undefined) this.fitAll();
+            else this.selectGroup(name, event.shiftKey);
+          }}>
           <span class="group-row">${group ? html`<i class="group-mark"></i>` : null}<strong>${name ?? 'All groups'}</strong>
             <span class="group-total">${nodes.length}</span>
           </span>
@@ -560,6 +685,10 @@ export class GraphPage extends LitroPage {
     this.prepare(graph);
     const byKey = new Map(graph.nodes.map((node) => [node.key, node]));
     const selected = this.selected === null ? undefined : byKey.get(this.selected);
+    const groups = this.selectedGroups.flatMap((name) => {
+      const group = this.scene.groups.find((entry) => entry.name === name);
+      return group ? [group] : [];
+    });
     const matches = this.searchMatches();
     const showResults = this.query.trim().length > 0;
     return html`
@@ -571,7 +700,7 @@ export class GraphPage extends LitroPage {
         </button>
       </header>
       <main class=${this.vertical ? 'vertical' : ''}>
-        ${this.renderMap(graph, selected?.key ?? null)}
+        ${this.renderMap(graph, selected?.key ?? null, new Set(groups.map(({ name }) => name)))}
         ${graph.nodes.some(({ session }) => sessionShown(this.filter, session)) ? null : html`<p class="empty-map">No agents to show.</p>`}
         <div class="top-controls">
           <div class="search-box">
@@ -605,7 +734,7 @@ export class GraphPage extends LitroPage {
               ${graph.warnings.map(({ text }) => html`<li>${text}</li>`)}
             </ul>` : null}
           </div>` : null}
-        ${this.renderSelection(graph, selected, byKey)}
+        ${groups.length ? this.renderGroupSelection(graph, groups, byKey) : this.renderSelection(graph, selected, byKey)}
         <div class="map-footer">
           ${this.renderActivity(graph, byKey)}
           <div class="legend" aria-label="Map links">

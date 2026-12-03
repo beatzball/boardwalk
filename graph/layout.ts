@@ -3,6 +3,8 @@ import { EDGE_LIFETIME_MS, type GraphEdge, type GraphNode } from './data.js';
 export interface Point { x: number; y: number }
 export interface Bounds { left: number; top: number; right: number; bottom: number }
 
+export const compactHalo = { rx: 119, ry: 75, minRx: 42, minRy: 23 } as const;
+
 const firstSlots: readonly Point[] = [
   { x: 0, y: 0 }, { x: -385, y: -178 }, { x: 385, y: -178 },
   { x: -385, y: 178 }, { x: 385, y: 178 },

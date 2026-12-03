@@ -115,7 +115,7 @@ test('the fleet graph shows the badge on each node and in its side panel', async
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`${board.url}/graph`);
   const map = page.getByRole('group', { name: 'Agents grouped by session' });
-  const nodes = map.getByRole('button');
+  const nodes = map.getByRole('button').and(map.locator('.node'));
   await expect(nodes).toHaveCount(graph.nodes.length);
 
   // Every node: its harness in the name a screen reader reads, and that
