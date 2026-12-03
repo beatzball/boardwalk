@@ -118,14 +118,14 @@ describe('the model against a real roost', () => {
     await leaving.working();
     await leaving.blocked();
     const { key } = await cardUntil(leaving, (c) => c.column === 'attention', 'leaving-agent in ATTENTION');
-    expect(await leaving.close()).toMatchObject({ from: 'blocked', reason: 'exited' });
-    const died = await waitFor(() => cards().find((c) => c.key === key && c.chip === 'failed'), {
-      what: 'a died card for leaving-agent',
-      limitMs: 15_000,
-    });
+    expect(await leaving.close()).toMatchObject({ from: 'blocked', reason: 'exited', exit_status: null, exit_signal: null });
+    const died = await cardUntil(leaving, (c) => c.group === 'ended', 'leaving-agent in Ended unexpectedly');
     expect(died).toMatchObject({
+      key,
+      name: leaving.name,
       column: 'done',
       group: 'ended',
+      chip: 'failed',
       reason: 'died: the pane closed while it was blocked (the pane program exited)',
     });
   });

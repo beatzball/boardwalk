@@ -575,7 +575,9 @@ updates it in place.
    writes none, and a pane whose lines rotated out gets none): when a
    `status` read no longer lists a pane in the model, the card is removed
    with a `gone` line. It is not shown as died: there is no evidence of how
-   it ended.
+   the pane closed. The model keeps the pane's last facts for 30 s so a late
+   `closed` line from the same server can still make a died card with the
+   original key and name (#127).
 
 ### Applying an event line
 

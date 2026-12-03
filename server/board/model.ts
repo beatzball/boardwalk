@@ -33,6 +33,8 @@ import {
 
 /** A died card stays this long (row 1). */
 export const DIED_FOR_MS = 24 * 60 * 60 * 1000;
+/** Keep the identity of a missing pane long enough for a delayed close line. */
+export const MISSING_FOR_MS = 30_000;
 
 interface Entry extends PaneFacts {
   /** When an event line last set the state, in epoch ms; `null` once a newer status read took over. */
@@ -58,6 +60,8 @@ export interface EventResult {
 export class FleetModel {
   /** Live panes, by `%N`. */
   private panes = new Map<string, Entry>();
+  /** A status poll can see a pane gone before the event feed reports its close (#127). */
+  private missing = new Map<string, { entry: Entry; at: number }>();
   private died = new Map<string, Died>();
   /** When a `closed` line removed each pane, in epoch ms: an older status read must not bring it back. */
   private closedAt = new Map<string, number>();
@@ -101,6 +105,7 @@ export class FleetModel {
     for (const pane of snap.panes) {
       const closed = this.closedAt.get(pane.id);
       if (closed !== undefined && snap.startedAt < closed) continue;
+      this.missing.delete(pane.id);
       const was = this.panes.get(pane.id);
       const same = was !== undefined && (was.pane.roostId === pane.roostId || was.pane.roostId === null);
       if (!same) {
@@ -118,6 +123,9 @@ export class FleetModel {
         was.eventAt = null;
       }
       next.set(pane.id, was);
+    }
+    for (const [id, entry] of this.panes) {
+      if (!next.has(id)) this.missing.set(id, { entry, at: snap.at });
     }
     this.panes = next;
     for (const [id, at] of this.closedAt) if (snap.startedAt >= at) this.closedAt.delete(id);
@@ -150,7 +158,10 @@ export class FleetModel {
       if (!this.noteClosed(e)) return { unknownPane: false, newServer: false };
       this.closedAt.set(e.pane, nowMs);
       this.panes.delete(e.pane);
-      this.keepDied(e, nowMs, entry);
+      const missing = this.missing.get(e.pane);
+      this.missing.delete(e.pane);
+      const recent = missing && nowMs - missing.at < MISSING_FOR_MS ? missing.entry : undefined;
+      this.keepDied(e, nowMs, entry ?? recent);
       return { unknownPane: false, newServer: false };
     }
     if (e.event !== 'state' && e.event !== 'blocked_on') return { unknownPane: false, newServer: false };
@@ -185,9 +196,10 @@ export class FleetModel {
     this.died.set(base.key, { card: diedCard(base, reason, e.ts), at: e.ts });
   }
 
-  /** Drop died cards older than 24 hours (the 30 s tick). */
+  /** Drop old died cards and expired pane identities (the 30 s tick). */
   expire(nowMs: number): void {
     for (const [key, d] of this.died) if (nowMs - d.at * 1000 >= DIED_FOR_MS) this.died.delete(key);
+    for (const [id, gone] of this.missing) if (nowMs - gone.at >= MISSING_FOR_MS) this.missing.delete(id);
   }
 
   private cardOf(f: PaneFacts, nowMs: number): Card {

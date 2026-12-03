@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Card } from '../board/card.js';
-import { DIED_FOR_MS, FleetModel } from '../server/board/model.js';
+import { DIED_FOR_MS, FleetModel, MISSING_FOR_MS } from '../server/board/model.js';
 import { event, options, recordedEvents, recordedPane, recordedPanes, snapshot, summaryOf } from './lib/fleet-facts.js';
 
 const NOW = 1_796_183_200_000;
@@ -186,6 +186,34 @@ describe('applying an event line (section 9)', () => {
     expect(model.cards(NOW)).toEqual([]);
   });
 
+  it('keeps the pane\'s card identity when status sees it gone before the closed line (#127)', () => {
+    const model = modelOf('%2');
+    const live = only(model);
+    model.applySnapshot(snapshot([], { startedAt: NOW, at: NOW }));
+    expect(model.cards(NOW)).toEqual([]);
+
+    const closed = event({ pane: '%2', event: 'closed', from: 'blocked', reason: 'exited', ts: NOW / 1000 });
+    model.applyEvent(closed, NOW + 1_000);
+    expect(only(model)).toMatchObject({
+      key: live.key,
+      name: live.name,
+      pane: live.pane,
+      column: 'done',
+      group: 'ended',
+      chip: 'failed',
+      reason: 'died: the pane closed while it was blocked (the pane program exited)',
+    });
+  });
+
+  it('uses only the close line once the missing pane identity expires', () => {
+    const model = modelOf('%2');
+    model.applySnapshot(snapshot([], { startedAt: NOW, at: NOW }));
+    const closed = event({ pane: '%2', event: 'closed', from: 'blocked', reason: 'exited', ts: NOW / 1000 });
+    const late = NOW + MISSING_FOR_MS;
+    model.applyEvent(closed, late);
+    expect(model.cards(late)).toMatchObject([{ key: `died:${closed.server}:%2`, group: 'ended', chip: 'failed' }]);
+  });
+
   it('asks for a status read on a line for a pane it does not know', () => {
     const model = modelOf('%1');
     expect(model.applyEvent(event({ pane: '%42', to: 'working' }), NOW)).toEqual({ unknownPane: true, newServer: false });
@@ -316,10 +344,16 @@ describe('recorded close reasons (#69, #109)', () => {
     if (!line) throw new Error(`missing close fixture for ${from}: ${reason}`);
     expect(line.event).toBe('closed');
     const now = line.ts * 1000 + 1;
+    const pane = recordedPane('%1', { id: line.pane, state: from });
     const live = new FleetModel(HOME);
-    live.applySnapshot(snapshot([recordedPane('%1', { id: line.pane, state: from })]));
+    live.applySnapshot(snapshot([pane]));
     expect(live.cards(now)).toHaveLength(1);
     live.applyEvent(line, now);
+    const statusFirst = new FleetModel(HOME);
+    statusFirst.applySnapshot(snapshot([pane]));
+    statusFirst.applySnapshot(snapshot([], { startedAt: now, at: now }));
+    statusFirst.applyEvent(line, now);
+    expect(statusFirst.cards(now)).toEqual(live.cards(now));
     const replay = new FleetModel(HOME);
     replay.applyLog([line], now);
     for (const model of [live, replay]) {

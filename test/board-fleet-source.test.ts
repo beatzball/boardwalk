@@ -395,11 +395,15 @@ describe('where a card\'s conversation is (issue #8)', () => {
     expect(s.target(DOCS)).toBeNull();
   });
 
-  it('a pane that died is its died card, with its transcript', async () => {
+  it.each(['close event', 'status read'])('a pane that died keeps its transcript with the %s first', async (first) => {
     reader.answers = [snapshot([recordedPane('%1'), recordedPane('%3')])];
     const s = started();
     await s.ready();
-    reader.answers = [snapshot([recordedPane('%3')])];
+    reader.answers = [snapshot([recordedPane('%3')], { at: Date.now() + STATUS_EVERY_MS })];
+    if (first === 'status read') {
+      await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS);
+      expect(s.snapshot({ session: null }).cards.map((c) => c.key)).toEqual([DOCS]);
+    }
     reader.follow.onLine(event({ pane: '%1', event: 'closed', from: 'working', ts: Date.now() / 1000 }));
     expect(s.target(API)).toMatchObject({
       open: false,
