@@ -9,6 +9,9 @@ so here.
 
 ## [Unreleased]
 
+- The fleet map uses a shorter search hint so it fits in the search box
+  on desktop and phone (#121).
+
 - Select fleet-map groups to see their agents and links, or Shift-select
   several groups at once. The map shows group totals when zoomed out and
   agent names and states up close (#118).
@@ -16,9 +19,6 @@ so here.
 - The fleet graph fills the window with a zoomable map, searchable agents and
   sessions, group filters, and an inspector that opens as a bottom sheet on
   phones (#117).
-
-Nothing runs yet. The repository holds the plan and
-the conventions the code will follow.
 
 - The fleet graph at `/graph` groups live agents by tmux session, shows
   prompt and fan-out links and recent activity, and opens each agent's
