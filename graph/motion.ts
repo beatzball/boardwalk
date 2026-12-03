@@ -1,7 +1,7 @@
 import type { GraphEdge } from './data.js';
-import { ForceLayout, alongCurve, clusterHalo, curve, curvePath, type Point, type Scene, type View } from './layout.js';
+import { ForceLayout, alongCurve, clusterHalo, curve, curvePath, type Point, type Scene } from './layout.js';
 
-export type Positions = Record<View, ReadonlyMap<string, Point>>;
+export type Positions = ReadonlyMap<string, Point>;
 const flight = 2_400;
 const decay = 1_150;
 const stepTime = 1_000 / 60;
@@ -13,18 +13,18 @@ function transform(x: number, y: number): string {
 class MapDrawing {
   private readonly layout: ForceLayout;
   private readonly nodes: SVGGElement[];
-  private readonly halos: { ellipse: SVGEllipseElement; label: SVGTextElement }[];
+  private readonly halos: { ellipse: SVGEllipseElement; label: SVGGElement }[];
   private readonly edges: { track: SVGPathElement; wake: SVGPathElement; pulse: SVGGElement }[];
   private readonly fired = new Map<string, string>();
   private stepsLeft = 95;
   private lag = 0;
 
-  constructor(private readonly svg: SVGSVGElement, private readonly view: View, private readonly scene: Scene, initial: ReadonlyMap<string, Point>) {
-    this.layout = new ForceLayout(scene, view, initial);
+  constructor(private readonly svg: SVGSVGElement, private readonly scene: Scene, initial: ReadonlyMap<string, Point>) {
+    this.layout = new ForceLayout(scene, initial);
     this.nodes = [...svg.querySelectorAll<SVGGElement>('.node')];
     this.halos = [...svg.querySelectorAll('.session')].map((group) => ({
       ellipse: group.querySelector('ellipse')!,
-      label: group.querySelector('text')!,
+      label: group.querySelector<SVGGElement>('.session-label')!,
     }));
     this.edges = [...svg.querySelectorAll('.edge')].map((group) => ({
       track: group.querySelector<SVGPathElement>('.track')!,
@@ -40,7 +40,7 @@ class MapDrawing {
   frame(at: number, elapsed: number, edges: ReadonlyMap<string, GraphEdge>): boolean {
     // Hold picking targets still under the pointer and during keyboard
     // navigation. Prompt and reply signals can still follow the curves.
-    const held = this.svg.matches(':hover, :focus-within');
+    const held = this.svg.matches('.dragging') || this.svg.querySelector('.node:hover, .node:focus-visible') !== null;
     const signals = this.scene.links.map(({ id, source, target }) => {
       const edge = edges.get(id)!;
       const returning = edge.returnedAt !== null;
@@ -71,13 +71,12 @@ class MapDrawing {
         node.setAttribute('transform', transform(x, y));
       });
       this.halos.forEach(({ ellipse, label }, index) => {
-        const halo = clusterHalo(points, this.scene.groups[index]!.members, this.view);
+        const halo = clusterHalo(points, this.scene.groups[index]!.members);
         ellipse.setAttribute('cx', halo.x.toFixed(2));
         ellipse.setAttribute('cy', halo.y.toFixed(2));
         ellipse.setAttribute('rx', halo.rx.toFixed(2));
         ellipse.setAttribute('ry', halo.ry.toFixed(2));
-        label.setAttribute('x', halo.x.toFixed(2));
-        label.setAttribute('y', halo.top.toFixed(2));
+        label.setAttribute('transform', transform(halo.x, halo.y - halo.ry));
       });
     }
 
@@ -117,9 +116,8 @@ class MapDrawing {
 }
 
 export class GraphMotion {
-  private readonly phone = matchMedia('(max-width: 650px)');
   private readonly reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  private drawings: Partial<Record<View, MapDrawing>> = {};
+  private drawing: MapDrawing | null = null;
   private raf = 0;
   private before: number | null = null;
   private offset = 0;
@@ -130,19 +128,18 @@ export class GraphMotion {
 
   constructor(private readonly root: ShadowRoot) {
     this.reduced.addEventListener('change', this.sync);
-    this.phone.addEventListener('change', this.sync);
     document.addEventListener('visibilitychange', this.sync);
     root.addEventListener('focusout', this.sync);
     root.addEventListener('pointerout', this.sync);
   }
 
-  positions(view: View): Map<string, Point> | undefined {
-    return this.drawings[view]?.positions();
+  positions(): Map<string, Point> | undefined {
+    return this.drawing?.positions();
   }
 
   update(scene: Scene, initial: Positions, edges: ReadonlyMap<string, GraphEdge>, paused: boolean, at: number): void {
     this.offset = at - performance.now();
-    if (this.scene !== scene) this.drawings = {};
+    if (this.scene !== scene) this.drawing = null;
     this.scene = scene;
     this.initial = initial;
     this.edges = edges;
@@ -152,7 +149,6 @@ export class GraphMotion {
 
   disconnect(): void {
     this.reduced.removeEventListener('change', this.sync);
-    this.phone.removeEventListener('change', this.sync);
     document.removeEventListener('visibilitychange', this.sync);
     this.root.removeEventListener('focusout', this.sync);
     this.root.removeEventListener('pointerout', this.sync);
@@ -173,9 +169,8 @@ export class GraphMotion {
   private frame = (now: number): void => {
     const elapsed = this.before === null ? 0 : Math.min(now - this.before, 50);
     this.before = now;
-    const view = this.phone.matches ? 'phone' : 'desktop';
-    const drawing = this.drawings[view] ??= new MapDrawing(
-      this.root.querySelector<SVGSVGElement>(`.map-${view}`)!, view, this.scene!, this.initial![view],
+    const drawing = this.drawing ??= new MapDrawing(
+      this.root.querySelector<SVGSVGElement>('.map')!, this.scene!, this.initial!,
     );
     if (drawing.frame(now + this.offset, elapsed, this.edges)) this.raf = requestAnimationFrame(this.frame);
     else this.stop();

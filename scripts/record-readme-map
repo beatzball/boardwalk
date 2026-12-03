@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Record a looping tour of the built fleet map using the isolated browser fixture.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+if [ "$#" -eq 2 ] && [ "$1" = "--review" ]; then
+  mkdir -p "$2"
+  output="$(cd "$2" && pwd -P)"
+  mode=review
+elif [ "$#" -eq 0 ]; then
+  command -v img2webp >/dev/null 2>&1 || {
+    echo "record-readme-map: img2webp is required to encode animated WebP files." >&2
+    exit 2
+  }
+  output="$root/docs/media"
+  mode=record
+else
+  echo "usage: scripts/record-readme-map [--review OUTPUT_DIRECTORY]" >&2
+  exit 2
+fi
+
+cd "$root"
+npm run build
+export BOARDWALK_CAPTURE_DIR="$output" BOARDWALK_CAPTURE_MODE="$mode" BOARDWALK_CAPTURE_ROOT="$root"
+# Expand scratch after with-canary has created it.
+# shellcheck disable=SC2016
+exec scripts/with-canary bash -c '
+  cd "$BOARDWALK_SCRATCH"
+  exec "$BOARDWALK_CAPTURE_ROOT/node_modules/.bin/playwright" test --config "$BOARDWALK_CAPTURE_ROOT/scripts/map-capture.config.ts"
+'
