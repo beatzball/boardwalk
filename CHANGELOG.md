@@ -9,6 +9,9 @@ so here.
 
 ## [Unreleased]
 
+- Card detail can render a Markdown reply containing two consecutive low
+  surrogates without interrupting the server (#136).
+
 - The fleet map uses a shorter search hint so it fits in the search box
   on desktop and phone (#121).
 

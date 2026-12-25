@@ -4,7 +4,7 @@
 # advisory is not listed here and fails the check, which is the point.
 #
 # Fix first. An advisory that a version bump or an npm override can fix is
-# fixed, not listed. Two overrides in package.json do that today:
+# fixed, not listed. Three overrides in package.json do that today:
 #
 #   - `fflate`: fflate GHSA-px8p-9vwx-vf98 (through litro -> satori, which pins
 #     fflate 0.7.3 exactly). 0.7.5 is a patch on the same 0.7 line.
@@ -14,6 +14,10 @@
 #     package.json alone changed, to minimatch ^11.0.1 and Node >= 20 (compared
 #     file by file on 2026-12-01). With it, minimatch resolves to 11.0.10,
 #     past both fixes. GHSA-g3hv-75wg-m249 was listed below until then.
+#
+#   - `parse5`: GHSA-wp8c-jm64-5g84. Lit SSR and @parse5/tools still ask for
+#     7.x. Both use ESM imports and the parser and tree adapter APIs they use
+#     are present in 8.1.1. Drop the override when both require a fixed version.
 #
 # Every entry below says why it cannot be fixed yet, why it does not reach a
 # user, and when to look again. A reason that is not true is worse than no
@@ -99,3 +103,15 @@ reason = "Build-time only, not in the built server, and the only fix is tar 8.0.
 id = "GHSA-xm6h-2993-3ch9" # tar 7.5.24, fixed only in 8.0.0
 reason = "Build-time only, not in the built server, and the only fix is tar 8.0.0, a major its only parent does not accept. Checked 2026-12-02 against https://api.osv.dev/v1/vulns/GHSA-xm6h-2993-3ch9 (published 2026-12-02): node-tar PathReservations.getDirs() quadratic memory amplification via unbounded symlink linkpath depth — uncatchable OOM process kill. Same path and reach as GHSA-25mm-r35j-6hgm above: nitropack 2.14.0 -> @vercel/nft 1.11.18 -> @mapbox/node-pre-gyp 2.0.3 -> tar 7.5.24, the one path `npm ls tar --all` shows. nitropack is a devDependency here and also a dependency of @beatzball/litro, so npm installs tar even with --omit=dev; only Nitro's build and dev tooling (`nitro build`, `nitro dev`) loads nft, and dist/server/ holds no copy of tar or node-pre-gyp. node-pre-gyp 2.0.3 is its latest release and declares tar ^7.4.0. NOT REACHED: @vercel/nft imports @mapbox/node-pre-gyp only to evaluate binary.find() paths during static analysis. node-pre-gyp's main module, pre-binding, util/versioning and util/napi do not load tar; tar is loaded only by node-pre-gyp's install, package and testpackage commands, which nft never runs. No tar code executes on this path. Delete together with GHSA-25mm-r35j-6hgm when node-pre-gyp accepts tar 8 (or @vercel/nft drops it)."
 
+
+[[IgnoredVulns]]
+id = "GHSA-343g-5v7x-x325" # tar 7.5.24, fixed only in 8.0.0
+reason = "Checked 2026-12-25 against https://api.osv.dev/v1/vulns/GHSA-343g-5v7x-x325. A deep link target exhausts memory when asynchronous extraction reserves its ancestor paths. Build-time only. The sole path from npm ls tar --all is nitropack 2.14.0 -> @vercel/nft 1.11.18 -> @mapbox/node-pre-gyp 2.0.3 -> tar 7.5.24. As for GHSA-25mm-r35j-6hgm, tracing loads node-pre-gyp without its archive commands. No tar module loads and neither package ships in dist/server/. The latest nft 1.11.23 still depends on node-pre-gyp, which requires tar ^7.4.0. Remove when nft drops that dependency, node-pre-gyp accepts tar 8, or a fixed 7.x ships."
+
+[[IgnoredVulns]]
+id = "GHSA-5qxq-cgm8-6j7r" # tar 7.5.24, fixed only in 8.0.0
+reason = "Checked 2026-12-25 against https://api.osv.dev/v1/vulns/GHSA-5qxq-cgm8-6j7r. The asynchronous extractor builds a quadratic list of directories for a deeply nested symlink target. Build-time only. The sole path from npm ls tar --all is nitropack 2.14.0 -> @vercel/nft 1.11.18 -> @mapbox/node-pre-gyp 2.0.3 -> tar 7.5.24. As for GHSA-25mm-r35j-6hgm, tracing loads node-pre-gyp without its archive commands. No tar module loads and neither package ships in dist/server/. The latest nft 1.11.23 still depends on node-pre-gyp, which requires tar ^7.4.0. Remove when nft drops that dependency, node-pre-gyp accepts tar 8, or a fixed 7.x ships."
+
+[[IgnoredVulns]]
+id = "GHSA-9239-v992-p74f" # tar 7.5.24, fixed only in 8.0.0
+reason = "Checked 2026-12-25 against https://api.osv.dev/v1/vulns/GHSA-9239-v992-p74f. Listing or extracting an archive can allocate inflated data before checking the ratio and buffer trailing data after EOF. Build-time only. The sole path from npm ls tar --all is nitropack 2.14.0 -> @vercel/nft 1.11.18 -> @mapbox/node-pre-gyp 2.0.3 -> tar 7.5.24. As for GHSA-25mm-r35j-6hgm, tracing loads node-pre-gyp without its archive commands. No tar module loads and neither package ships in dist/server/. The latest nft 1.11.23 still depends on node-pre-gyp, which requires tar ^7.4.0. Remove when nft drops that dependency, node-pre-gyp accepts tar 8, or a fixed 7.x ships."
