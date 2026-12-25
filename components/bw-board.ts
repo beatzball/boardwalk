@@ -281,9 +281,13 @@ export class BwBoard extends LitElement {
     const reading = this.unreadOnly || this.needOnly;
     const onBoard = new Set(view.cards.map(sessionOf));
     if (onBoard.size < 2 && !filtered && !filter.grouped && !reading) return nothing;
-    // A chip counts what selecting that session would show. Keep the
-    // session selectable even when the read filters remove all its cards.
-    const sessions = sessionsOf(matching, [...onBoard, ...(filter.only ?? [])]);
+    // The number counts matches, but a dialog still needs an answer
+    // after it has been read. Keep the warning for the whole session.
+    const sessions = sessionsOf(view.cards, filter.only ?? []);
+    if (reading) {
+      const counts = new Map(sessionsOf(matching).map(s => [s.key, s.cards]));
+      for (const session of sessions) session.cards = counts.get(session.key) ?? 0;
+    }
     const shownSessions = new Set(shown.map(sessionOf)).size;
     return html`<div class="sessions" role="group" aria-label="Sessions">
         <button

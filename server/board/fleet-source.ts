@@ -657,10 +657,17 @@ export class FleetSource implements CardSource {
     return out;
   }
 
+  private seedNewCard(card: Card): void {
+    if (!this.sent.has(card.key) && card.group !== 'ended') this.deps.marks?.seedCard(card.key, this.endOf(card));
+  }
+
   /** The whole board, as a `hello` to every feed. */
   private rebuild(): void {
     const cards = this.model.cards(this.deps.now());
     const warnings = this.warnings();
+    // The first panes after roost starts arrive in a hello, before any
+    // status poll. Compare with the previous keys before replacing them.
+    for (const card of cards) this.seedNewCard(card);
     this.sent = new Map(cards.map((c) => [c.key, JSON.stringify([c, this.endOf(c)])]));
     this.sentWarnings = JSON.stringify(warnings);
     this.building = false;
@@ -679,7 +686,7 @@ export class FleetSource implements CardSource {
       keys.add(c.key);
       const json = JSON.stringify([c, this.endOf(c)]);
       if (this.sent.get(c.key) === json) continue;
-      if (!this.sent.has(c.key) && c.group !== 'ended') this.deps.marks?.seedCard(c.key, this.endOf(c));
+      this.seedNewCard(c);
       this.sent.set(c.key, json);
       this.store.put(c);
     }

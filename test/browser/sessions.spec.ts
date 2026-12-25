@@ -331,6 +331,8 @@ test('read filters count visible cards and explain hidden cards with and without
   for (const grouped of [false, true]) {
     if (grouped) await groupChip(page).click();
     await expectShown(page.getByText('Showing 0 of 2 sessions, 0 of 3 agents', { exact: true }));
+    await expectShown(chip(page, 'beta').locator('.need'));
+    await expect(chip(page, 'beta')).toHaveAccessibleName(/^beta 0 ?, 1 needs you$/);
     await expectShown(column(page, 'Attention').getByText('1 more hidden by filters', { exact: true }));
     await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you, hidden by filters');
     await expect(column(page, 'Attention').locator('.empty')).toHaveCount(0);

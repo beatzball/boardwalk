@@ -527,6 +527,23 @@ describe('read marks through the fleet feed', () => {
     b.close();
   });
 
+  it('seeds the first cards after roost starts and keeps the baseline through another rebuild', async () => {
+    reader.answers = [DOWN, snapshot([recordedPane('%3')])];
+    const fleet = startFleet();
+    await fleet.ready();
+    const viewer = { session: marks.createSession().id };
+    expect(fleet.snapshot(viewer).cards).toHaveLength(0);
+    // The browser stays disconnected while roost starts, then the log restarts.
+    await vi.advanceTimersByTimeAsync(STATUS_DOWN_MS);
+    const lines = [1, 2].map(turn => event({ pane: '%3', to: 'done', turn }));
+    for (const line of lines) reader.follow.onLine(line);
+    reader.log = { ok: true, lines, cursor: 'after-two', skipped: 0, warnings: [] };
+    reader.follow.onEnd('cursor-lost', []);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reader.follows).toHaveLength(2);
+    expect(fleet.snapshot(viewer).cards.map(c => c.unread)).toEqual([true]);
+  });
+
   it.each(['empty', 'pruned'])('seeds later cards for a disconnected browser with an %s board', async (start) => {
     reader.answers = [
       snapshot(start === 'empty' ? [] : [recordedPane('%1')]),
