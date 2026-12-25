@@ -545,3 +545,89 @@ with 0 of 372 intervals over 25 ms.
 Run `scripts/record-readme-map --review DIR` to repeat the measurement
 and capture the same layouts. This measures the desktop renderer with the
 sample stream and does not measure physical phone or trackpad performance.
+
+## Session identity (issue #10, item 2)
+
+Measured 2026-12-25 with Claude Code 2.1.358, Codex CLI 0.171.0 and roost
+0.20.0. Both harnesses sent `session_id`, `transcript_path` and `cwd` on
+`SessionStart`. The working directory matched the probe directory throughout.
+
+| Operation | Claude Code | Codex |
+| --- | --- | --- |
+| First prompt | `startup`, new id and path | `startup`, new id and path |
+| `/clear` and another prompt | `clear`, both changed | `clear`, both changed |
+| Resume the original conversation | `resume`, original pair | `resume`, original pair by the next turn |
+
+Run under `scripts/with-canary` and `startRoostServer()` with a temporary
+working directory and fresh homes for both harnesses. Point Claude Code's
+messages endpoint and a Codex Responses provider at a loopback HTTP server
+that streams a fixed text reply and ends the turn without tools. Register
+command hooks that append their JSON input to a temporary file. For Codex,
+use a fresh hooks file containing only these logging commands and enable
+hook trust for this invocation. Compare the three fields on each start
+with prompt submission and `Stop`. Use
+`roost spawn` and `roost send`, then open the first conversation by id with
+`claude --resume` or `codex resume`. Exit the cleared Codex session first.
+In one run the resumed conversation was visible before its start hook was
+recorded. Send a turn before judging the log. SHA-256 checks of the real
+Claude settings and Codex config and hooks matched before and after.
+
+## Phone routing (issue #10, item 3)
+
+Checked 2026-12-25. Native `URLPattern` starts with iOS Safari **26.0**
+([release notes](https://webkit.org/blog/17333/),
+[compatibility data](https://github.com/mdn/browser-compat-data/blob/main/api/URLPattern.json)).
+The 18.2 boundary in litro-router 0.3.2's README is too early.
+
+In a fresh iOS 26.5 simulator, serve the installed router's `dist/index.js`
+and `path.js` over loopback. In Safari, import the router, give
+`LitroRouter.setRoutes` a component for `/card/:key`, then run the compiled
+pattern's `exec({ pathname: '/card/probe' })`. Repeat in a fresh document
+after deleting `globalThis.URLPattern` before import. Both returned
+`pathname.groups.key` equal to `probe`. The first used native `URLPattern`.
+The second installed `LitroURLPattern` globally. Its constructor compiles
+the pathname to an anchored regular expression and maps captures to names.
+This checks the board's parameter syntax. The older runtime was unavailable.
+
+## Streaming a Server Action (issue #10, item 4)
+
+Measured 2026-12-25 with Node 24.22.1, litro 0.18.0, Nitro 2.14.0 and
+h3 1.15.11. In a temporary copy, replace the feed handler with an async
+generator yielding a JSON string with a counter and millisecond timestamp
+from 0 through 600, one second apart. Run litro dev on a free loopback port
+with a temporary home and polling enabled. Redeem the link and POST as
+`board/feed-browser.ts` does. Log elapsed time on each fetch body read and
+check the final NDJSON frame.
+
+- **Direct.** HTTP 200. The first counter arrived at 1.96 s. All 601
+  counters arrived in order, with a longest gap of 1.11 s. The done frame
+  arrived at 603.3 s. A second simultaneous reader also reached the end.
+- **Buffering.** Send the same POST concurrently through a local Node HTTP
+  proxy that collects every upstream chunk and calls `end` with the joined
+  body only at EOF. The client received zero lines. Node fetch failed with
+  `UND_ERR_HEADERS_TIMEOUT` after about 302 s because the proxy held the
+  headers too. This is a deliberately buffering control. A proxy that
+  forwards headers immediately could still hold the body past the card
+  contract's 35 s silence limit.
+- **Dev reload.** On a separate run, add a server API route while reading.
+  Nitro rebuilt. The client got HTTP 200 and counters 0 through 13, then
+  the reader threw `terminated` (`UND_ERR_SOCKET`) at 18 s without a done
+  frame. The board must reopen the feed for a fresh snapshot (card contract
+  section 10). This tests the worker restart with a fetch reader. A page
+  running litro's dev reload script may also navigate.
+
+## Serve and a shared device (issue #10, item 5)
+
+Documentation checked 2026-12-25. Read the **Identity headers** section of
+[Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+The page describes current Serve and gives no version floor for sharing.
+No live tailnet test was run.
+
+Serve strips incoming copies of `Tailscale-User-Login`,
+`Tailscale-User-Name` and `Tailscale-User-Profile-Pic` and supplies the
+requester's identity. An external user who accepts a share of the serving
+device gets headers too. A tagged client has no user headers. Funnel also
+omits them. A login can therefore belong to someone outside the tailnet.
+Phase 4 assumes a trusted local proxy and a loopback backend. A local
+caller can forge headers by reaching that backend directly. The login
+allowlist in the plan must still reject missing and unlisted logins.

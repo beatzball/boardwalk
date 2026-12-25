@@ -334,14 +334,15 @@ Depends on roost #85's design; do not start before it is decided.
 
 ## 8. Unknowns to measure before Phase 1
 
-1. Whether `status --json` plus `events` is fast enough with 60 panes on a
-   live server. Target: a full board build under 300 ms.
-2. ~~Whether `SessionStart` carries `transcript_path` and `cwd`.~~ Answered by
-   roost #141: identity is stamped from the first event.
-3. URLPattern on iOS Safari (L4).
-4. Whether a Server Action streaming for minutes survives the Nitro dev
-   server's restarts (L5).
-5. Tailscale Serve's identity headers when the client is a shared node.
+The target for a full build was 300 ms. For session identity, roost #141
+stamps the pane on the first event. The measurements cover both and the
+three remaining questions.
+
+1. [Board build time at 10, 30 and 60 panes](../../findings.md#the-cost-of-a-board-build-issue-10-item-1)
+2. [Session identity on start, clear and resume](../../findings.md#session-identity-issue-10-item-2)
+3. [URLPattern on iOS Safari (L4)](../../findings.md#phone-routing-issue-10-item-3)
+4. [Ten-minute Server Action, buffering and dev reloads](../../findings.md#streaming-a-server-action-issue-10-item-4)
+5. [Serve identity headers for a shared device](../../findings.md#serve-and-a-shared-device-issue-10-item-5)
 
 ## 9. Decisions
 
