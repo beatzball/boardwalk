@@ -161,6 +161,14 @@ export class Store {
         session_id TEXT
       );
     `);
+    // A visit outlives the last card on the board. Existing marks are
+    // evidence of a visit when upgrading a store that predates this flag.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'board_loaded'").get()) {
+      db.exec(`
+        ALTER TABLE sessions ADD COLUMN board_loaded INTEGER NOT NULL DEFAULT 0;
+        UPDATE sessions SET board_loaded = 1 WHERE id IN (SELECT browser FROM seen);
+      `);
+    }
     return new Store(db);
   }
 
@@ -223,6 +231,10 @@ export class Store {
     return { ok: false, reason: expired ? 'expired-session' : 'unknown-session' };
   }
 
+  visitBoard(browser: string): void {
+    this.db.prepare('UPDATE sessions SET board_loaded = 1 WHERE id = ? AND board_loaded = 0').run(browser);
+  }
+
   /** Tabs may all be closed while the board is still following roost. A
    * new card starts at its first end for every returning browser, so a
    * second turn before reconnecting can still be unread.
@@ -230,8 +242,8 @@ export class Store {
   seedCard(key: string, ended: string): void {
     this.db.prepare(`
       INSERT OR IGNORE INTO seen (browser, card, ended, seen_at)
-      SELECT DISTINCT browser, ?, ?, ? FROM seen
-    `).run(key, ended, Date.now());
+      SELECT id, ?, ?, ? FROM sessions WHERE board_loaded = 1 AND last_seen_at >= ?
+    `).run(key, ended, Date.now(), Date.now() - SESSION_IDLE_MS);
   }
 
   /** Seed a first visit once, even when two tabs connect together. */

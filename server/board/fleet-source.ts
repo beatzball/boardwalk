@@ -187,6 +187,7 @@ export class FleetSource implements CardSource {
     const snap = this.store.snapshot();
     const session = viewer.session;
     if (!session || !this.deps.marks) return snap;
+    this.deps.marks.visitBoard(session);
     return { ...snap, cards: snap.cards.map(c => this.forViewer(c, session)).filter(c => c !== null) };
   }
 

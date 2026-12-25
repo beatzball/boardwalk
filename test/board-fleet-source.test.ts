@@ -527,6 +527,26 @@ describe('read marks through the fleet feed', () => {
     b.close();
   });
 
+  it.each(['empty', 'pruned'])('seeds later cards for a disconnected browser with an %s board', async (start) => {
+    reader.answers = [
+      snapshot(start === 'empty' ? [] : [recordedPane('%1')]),
+      snapshot([]),
+      snapshot([recordedPane('%3')]),
+    ];
+    const fleet = startFleet();
+    await fleet.ready();
+    const viewer = { session: marks.createSession().id };
+    const newcomer = { session: marks.createSession().id };
+    expect(fleet.snapshot(viewer).cards).toHaveLength(start === 'empty' ? 0 : 1);
+    // No feed and no further snapshot until both turns finish.
+    await vi.advanceTimersByTimeAsync(2 * STATUS_EVERY_MS);
+    for (const turn of [1, 2]) {
+      reader.follow.onLine(event({ pane: '%3', to: 'done', turn }));
+    }
+    expect(fleet.snapshot(viewer).cards.map(c => c.unread)).toEqual([true]);
+    expect(fleet.snapshot(newcomer).cards.map(c => c.unread)).toEqual([false]);
+  });
+
   it('seeds a later card, dismisses a crash per browser and rebuilds from a deleted store', async () => {
     reader.answers.push(snapshot([recordedPane('%1'), recordedPane('%3')]));
     const fleet = startFleet();

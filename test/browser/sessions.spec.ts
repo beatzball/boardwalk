@@ -322,6 +322,28 @@ test('on a phone, every chip is in reach', async ({ browser }) => {
   await page.context().close();
 });
 
+test('read filters count visible cards and explain hidden cards with and without grouping', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await openBoard(page);
+  await chip(page, 'beta').click();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Unread').click();
+  for (const grouped of [false, true]) {
+    if (grouped) await groupChip(page).click();
+    await expectShown(page.getByText('Showing 0 of 2 sessions, 0 of 3 agents', { exact: true }));
+    await expectShown(column(page, 'Attention').getByText('1 more hidden by filters', { exact: true }));
+    await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you, hidden by filters');
+    await expect(column(page, 'Attention').locator('.empty')).toHaveCount(0);
+    await expect(page.getByRole('article')).toHaveCount(0);
+  }
+  await button('All').click();
+  await button('Needs you').click();
+  await expectShown(page.getByText('Showing 1 of 2 sessions, 1 of 3 agents', { exact: true }));
+  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
+  await expectShown(column(page, 'Done').getByText('1 more hidden by filters', { exact: true }));
+  await page.context().close();
+});
+
 test('unread and needs you compose with session chips, grouping and the N key', async ({ browser }) => {
   const page = await openOn(browser, board);
   await openBoard(page);
@@ -353,6 +375,17 @@ test('unread and needs you compose with session chips, grouping and the N key', 
   await button('Needs you').click();
   await allChip(page).click();
   await groupChip(page).click();
+  // The two blocked agents are now both shown. A pointer focuses the
+  // button before its click, while N leaves focus on the current link.
+  const first = page.getByRole('link', { name: 'beta-agent', exact: true });
+  await first.focus();
+  for (const jump of [() => button('Next N').click(), () => page.keyboard.press('n')]) {
+    for (const target of [link, first, link, first]) {
+      await jump();
+      await expect(target).toBeFocused();
+      await expectShown(target);
+    }
+  }
   const sizes = [[1440, 900, 'dark'], [1440, 900, 'light'], [390, 844, 'dark']] as const;
   for (const [width, height, theme] of sizes) {
     await page.setViewportSize({ width, height });
