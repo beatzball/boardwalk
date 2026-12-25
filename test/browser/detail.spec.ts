@@ -63,6 +63,7 @@ let leaver: FakeAgent;
 let reader: FakeAgent;
 let behind: FakeAgent;
 let follower: FakeAgent;
+let malformed: FakeAgent;
 
 /** The turns written to reader's transcript so far. */
 let readerTurns = 0;
@@ -180,6 +181,15 @@ test.beforeAll(async () => {
   writeFileSync(follower.transcript, `${promptRecord(follower, 1, FOLLOW_FIRST)}\n${replyRecord(follower, 1, LONG)}\n`);
   await follower.working();
   await follower.done(LONG);
+  // JSON preserves lone surrogates. Keep the reply in the transcript only
+  // so a copy from roost cannot replace it before Markdown rendering (#136).
+  malformed = await server.spawnAgent({ name: 'malformed' });
+  await malformed.working();
+  writeFileSync(malformed.transcript, [
+    promptRecord(malformed, 1, 'Prompt \uDC00\uDC00 end'),
+    replyRecord(malformed, 1, '**Reply \uDC00\uDC00 end**'),
+  ].join('\n') + '\n');
+  await malformed.done();
   board = await startBoard(server, env);
 });
 
@@ -272,6 +282,27 @@ async function expectInert(page: Page): Promise<void> {
   const blocked = await page.evaluate(() => (window as unknown as { __violations: string[] }).__violations);
   expect(blocked, 'the browser blocked something from the page').toEqual([]);
 }
+
+test('two low surrogates in a transcript still let detail and board render (#136)', async ({ browser }) => {
+  const page = await open(browser);
+  const detail = await page.goto(`${board.url}/card/${await keyOf(malformed)}`);
+  expect(detail?.status()).toBe(200);
+  // Check the server's HTML before hydration can hide a failed render.
+  expect(await detail!.text()).toContain('<strong>Reply \uFFFD\uFFFD end</strong>');
+  await expectShown(conversation(page).getByText(/^Prompt .. end$/));
+  await expectShown(conversation(page).locator('strong').filter({ hasText: /^Reply .. end$/ }));
+
+  const home = await page.goto(board.url);
+  expect(home?.status()).toBe(200);
+  const card = page.getByRole('article', { name: 'malformed', exact: true });
+  const prompt = card.getByText(/^Prompt .. end$/);
+  // Hydration can replace the card while it scrolls into view.
+  await expect(async () => {
+    await prompt.scrollIntoViewIfNeeded({ timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+  await expectShown(prompt);
+  await page.context().close();
+});
 
 test('a reply with a script and an img with onerror is text, and nothing ran', async ({ browser }) => {
   const page = await open(browser);
