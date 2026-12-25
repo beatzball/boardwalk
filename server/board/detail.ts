@@ -248,6 +248,7 @@ function statusOf(target: CardTarget): CardDetail['status'] {
 /** One card's detail: the newest page of its conversation, with roost's reply. Never throws. */
 export async function readCardDetail(source: CardSource, key: string, model: string, deps: DetailDeps): Promise<CardDetail> {
   const at = deps.now();
+  source.reviewDetail?.(key);
   const target = source.target(key);
   if (!target) {
     return {

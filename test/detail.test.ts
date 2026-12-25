@@ -99,6 +99,22 @@ function sourceWith(fields: Parameters<typeof card>[0] = {}, target: Partial<Par
 }
 
 describe('reading a card', () => {
+  it('returns the conversation while the first review is still pending', async () => {
+    const { s, c } = sourceWith();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const requests: string[] = [];
+    const source = Object.assign(s, { reviewDetail(key: string) { requests.push(key); return pending; } });
+    try {
+      const detail = await readCardDetail(source, c.key, 'm-1', deps(page(TWO_TURNS), null));
+      expect(detail.messages.length).toBeGreaterThan(0);
+      expect(requests).toEqual([c.key]);
+    } finally {
+      release();
+    }
+  }, 1500);
+
+
   it('a key the board does not know opens nothing, and says why', async () => {
     const d = await readCardDetail(new MemorySource(), 'p-zzz-zzz-z', 'm-1', deps(null, null));
     expect(d).toMatchObject({ key: 'p-zzz-zzz-z', model: 'm-1', card: null, status: 'unknown', messages: [], notes: [UNKNOWN_CARD] });

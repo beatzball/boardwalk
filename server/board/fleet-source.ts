@@ -35,7 +35,8 @@ import {
 import { readsTranscript, summariseTranscript, type TranscriptHarness, type TranscriptSummary } from '../transcript/index.js';
 import { lastChars, questionLine, REPLY_CHARS } from '../transcript/text.js';
 import type { Store } from '../gate/store.js';
-import { harnessOf, paneKey, place, type PaneFacts, type RoostReply } from './build.js';
+import { rawDir, harnessOf, paneKey, place, type PaneFacts, type RoostReply } from './build.js';
+import { grouped, Reviews } from './review.js';
 import { FleetModel } from './model.js';
 import { gitProject, ProjectNames } from './project.js';
 import { MemorySource, type BoardChange, type BoardSnapshot, type CardSource, type CardTarget, type Viewer } from './source.js';
@@ -144,7 +145,11 @@ export class FleetSource implements CardSource {
    */
   private closedTargets = new Map<string, Kept & { closedAt: number }>();
 
+  private readonly reviews: Reviews;
+  private readonly turns = new Map<string, string>();
+
   constructor(private readonly deps: FleetSourceDeps) {
+    this.reviews = new Reviews(deps.now, () => this.publish());
     this.projects = new ProjectNames(deps.project, () => this.publish());
     this.model = this.newModel();
     this.readyPromise = new Promise((resolve) => (this.resolveReady = resolve));
@@ -180,7 +185,7 @@ export class FleetSource implements CardSource {
     const facts = this.model.factsFor(card);
     if (!facts) return { ...card, unread: true };
     const { column, group, chip, reason } = place(facts, this.deps.now(), true);
-    return { ...card, unread: true, column, group, chip, reason };
+    return grouped({ ...card, unread: true, column, group, chip, reason });
   }
 
   snapshot(viewer: Viewer): BoardSnapshot {
@@ -197,6 +202,8 @@ export class FleetSource implements CardSource {
     const tabs = this.readers.get(session) ?? new Set();
     this.readers.set(session, tabs);
     tabs.add(listener);
+    // An old completion can first enter Done when this viewer connects.
+    this.cards();
     const unsubscribe = this.store.subscribe(viewer, change => {
       if (change.t === 'hello') listener({ t: 'hello', ...this.snapshot(viewer) });
       else if (change.t === 'card') {
@@ -316,6 +323,7 @@ export class FleetSource implements CardSource {
 
   stop(): void {
     this.mode = 'stopped';
+    this.reviews.stop();
     this.gen += 1;
     this.stopFollow();
     this.clearStatusTimer();
@@ -645,10 +653,50 @@ export class FleetSource implements CardSource {
     this.publish();
   }
 
+  private cards(): Card[] {
+    const cards = this.model.cards(this.deps.now());
+    // One request per directory, with turn ends taking priority over a
+    // periodic read. A browser can keep a card in Done after row 12 ages out.
+    const wanted = new Map<string, boolean>();
+    const paths = new Map<string, string>();
+    for (const session of this.model.outsideSessions()) {
+      if (session.cwd?.startsWith('/')) paths.set('s:' + session.sessionId, session.cwd);
+    }
+    for (const card of cards) {
+      const facts = this.model.factsFor(card);
+      const dir = facts && rawDir(facts);
+      if (!facts || !dir?.startsWith('/') || card.group === 'ended') continue;
+      paths.set(card.key, dir);
+      // Read marks also change on permission dialogs. Review follows the
+      // actual terminal badge, whether it came from status or the event log.
+      const { state, since, turn } = facts;
+      const terminal = state === 'done' || state === 'asking' || state === 'error' || state === 'idle';
+      const end = terminal ? JSON.stringify([state, since, turn]) : '';
+      const previous = this.turns.get(card.key);
+      this.turns.set(card.key, end);
+      const finished = terminal && previous !== undefined && previous !== end;
+      if (finished || card.column === 'done' ||
+          [...this.readers.keys()].some(session => this.forViewer(card, session)?.column === 'done')) {
+        wanted.set(dir, finished || !!wanted.get(dir));
+      }
+    }
+    for (const key of this.turns.keys()) if (!paths.has(key)) this.turns.delete(key);
+    this.reviews.retain(new Set(paths.values()));
+    for (const [dir, finished] of wanted) this.reviews.read(dir, finished);
+    return cards.map(card => this.reviews.apply(card, paths.get(card.key) ?? ''));
+  }
+
+  reviewDetail(key: string): void {
+    const card = this.store.get(key);
+    const facts = card && this.model.factsFor(card);
+    const dir = facts ? rawDir(facts) : this.model.outsideSessions().find(o => 's:' + o.sessionId === key)?.cwd;
+    if (dir?.startsWith('/')) this.reviews.read(dir);
+  }
+
   private warnings(): Warning[] {
     const seen = new Set<string>();
     const out: Warning[] = [];
-    for (const w of [...this.statusWarnings, ...this.eventWarnings]) {
+    for (const w of [...this.statusWarnings, ...this.eventWarnings, ...this.reviews.warnings()]) {
       const id = `${w.code}\n${w.text}`;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -663,7 +711,7 @@ export class FleetSource implements CardSource {
 
   /** The whole board, as a `hello` to every feed. */
   private rebuild(): void {
-    const cards = this.model.cards(this.deps.now());
+    const cards = this.cards();
     const warnings = this.warnings();
     // The first panes after roost starts arrive in a hello, before any
     // status poll. Compare with the previous keys before replacing them.
@@ -675,12 +723,13 @@ export class FleetSource implements CardSource {
     this.store.reset(cards, warnings);
     this.noteTargets(cards);
     this.markReady();
+    if (this.readers.size) this.publish();
   }
 
   /** One `card` or `gone` line for each card that changed, and the warnings when they did. */
   private publish(): void {
     if (this.building || !this.isReady || this.mode === 'stopped') return;
-    const cards: Card[] = this.model.cards(this.deps.now());
+    const cards: Card[] = this.cards();
     const keys = new Set<string>();
     for (const c of cards) {
       keys.add(c.key);

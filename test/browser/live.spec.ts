@@ -12,6 +12,8 @@
  * never show on another file's board. The board gets a stand-in `claude` that
  * lists no session, so no real Claude Code session is read.
  */
+import { execFileSync } from 'node:child_process';
+import { serializeValue } from '@beatzball/litro/stream';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Page } from '@playwright/test';
@@ -354,5 +356,94 @@ test('with no roost named, the page says so in words', async ({ browser }) => {
     await page.context().close();
   } finally {
     await off.stop();
+  }
+});
+
+// A status-only update to an open detail should not request the transcript.
+test('Done shows Landing, Ready for review and Done from real checkouts, then checks update an open detail', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const fleet = await startRoostServer();
+  let instance: StartedBoard | undefined;
+  let tab: Page | undefined;
+  try {
+    const bin = path.join(fleet.dir, 'bin-review');
+    mkdirSync(bin);
+    const fake = (name: string, body: string) => writeFileSync(path.join(bin, name), '#!/bin/sh\n' + body, { mode: 0o755 });
+    fake('claude', 'echo "[]"');
+    const pulls = [
+      { number: 24, headRefName: 'search', isCrossRepository: false, isDraft: false, statusCheckRollup: [{ conclusion: 'SUCCESS' }] },
+      { number: 25, headRefName: 'main', isCrossRepository: true, isDraft: false, statusCheckRollup: [] },
+    ];
+    // Keep the pull list out of the first render until the detail has subscribed.
+    const gate = path.join(bin, 'gh.release');
+    fake('gh', `while [ ! -f "$0.release" ]; do sleep 0.1; done
+echo '${JSON.stringify(pulls)}'`);
+    const sandbox = { ...fleet.env, PATH: bin + ':' + fleet.env.PATH };
+    const agents: FakeAgent[] = [];
+    for (const name of ['search', 'filters', 'docs']) {
+      const agent = await fleet.spawnAgent({ name });
+      const git = (...args: string[]) => execFileSync('git', ['-C', agent.cwd, ...args], { env: sandbox, stdio: 'pipe' });
+      git('init', '-q', '-b', name === 'docs' ? 'main' : name);
+      writeFileSync(path.join(agent.cwd, 'example'), 'first\n');
+      git('add', 'example');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base');
+      git('remote', 'add', 'origin', 'https://github.com/team/demo.git');
+      git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      if (name !== 'docs') writeFileSync(path.join(agent.cwd, 'example'), 'one\ntwo\n');
+      await agent.working();
+      await agent.done('Finished ' + name + '.');
+      agents.push(agent);
+    }
+    instance = await startBoard(fleet, sandbox);
+    const page = await openOn(browser, instance);
+    tab = page;
+    const key = (await agents[0]!.status())?.roost_id;
+    if (!key) throw new Error('Missing agent ID');
+    await page.goto(instance.url + '/card/' + key);
+    const header = page.getByRole('region', { name: 'Card', exact: true });
+    const reply = page.getByRole('region', { name: 'Conversation' }).getByText('Finished search.', { exact: true });
+    await expectShown(reply);
+    await expect(page.locator('bw-detail p.live[data-state="live"]')).toHaveCount(1);
+    await expect(header).not.toContainText('#24 open');
+    const reads: string[] = [];
+    const newest = serializeValue([{ key }]);
+    page.on('request', req => {
+      if (req.postData() === newest && req.url().includes('/__litro/action/')) reads.push(req.url());
+    });
+    writeFileSync(gate, '');
+    await expectShown(header.getByText('#24 open', { exact: false }));
+    await expectShown(reply);
+    await page.goto(instance.url);
+    // Hydration briefly keeps the server board and the live board together.
+    await expect(live(page)).toHaveCount(1);
+    await expect(page.locator('bw-board')).toHaveCount(1);
+    const region = column(page, 'Done');
+    const inGroup = (label: string, name: string) => cardInGroup(page, label, name);
+    for (const [label, name] of [['Landing', 'search'], ['Ready for review', 'filters'], ['Done', 'docs']]) {
+      const heading = region.getByRole('heading', { name: label, level: 3, exact: true });
+      await heading.scrollIntoViewIfNeeded();
+      await expectShown(heading);
+      const agent = inGroup(label, name);
+      await agent.scrollIntoViewIfNeeded();
+      await expectShown(agent);
+    }
+    await expect(expectShown(inGroup('Landing', 'filters'), { timeout: 350 })).rejects.toThrow();
+    await expect(inGroup('Landing', 'search')).toContainText('#24 open');
+    await expect(inGroup('Ready for review', 'filters')).toContainText('uncommitted');
+    if (process.env.REVIEW_SCREENS) {
+      for (const [width, height, colorScheme] of [[1440, 900, 'dark'], [1440, 900, 'light'], [390, 844, 'dark']] as const) {
+        await page.setViewportSize({ width, height });
+        await page.emulateMedia({ colorScheme });
+        await region.evaluate(el => el.scrollIntoView({ block: 'start' }));
+        // The filter controls cross-fade for 200 ms when the theme changes.
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: `${process.env.REVIEW_SCREENS}/${width}-${colorScheme}.png` });
+      }
+    }
+    expect(reads).toHaveLength(0);
+  } finally {
+    await tab?.context().close();
+    await instance?.stop();
+    await fleet.stop();
   }
 });

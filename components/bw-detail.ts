@@ -21,11 +21,12 @@
  * and motion come from components/tokens.ts, as do the live pill, the
  * notices and the state colours of the head, which the board shares.
  */
+import { reviewLine } from './card-view.js';
 import { LitElement, css, html, isServer, nothing, type PropertyValues } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import type { Warning } from '../board/card.js';
+import type { Card, Warning } from '../board/card.js';
 import type { CardDetail, DetailMessage, OtherRead } from '../board/detail.js';
 import {
   CHIP_LABEL,
@@ -115,6 +116,8 @@ export const detailStyles = css`
     margin-bottom: var(--bw-space-5);
   }
 
+  .review { display: flex; flex-wrap: wrap; gap: 0.75em; }
+  .review .vh { position: absolute; clip-path: inset(50%); }
   /* The card, as the board draws it but bigger: lit when it is in
      ATTENTION (stateStyles in tokens.ts). */
   .head {
@@ -381,6 +384,7 @@ export class BwDetail extends LitElement {
   static styles = [visuallyHidden, stateStyles, noticeStyles, badgeStyles, detailStyles];
 
   @property({ attribute: false }) detail: CardDetail | null = null;
+  @property({ attribute: false }) reviewCard?: Card;
   @property({ attribute: false }) state: LiveState = 'fresh';
   /** When the view was last known current, epoch milliseconds. */
   @property({ type: Number }) asOf = 0;
@@ -448,7 +452,8 @@ export class BwDetail extends LitElement {
   render() {
     const d = this.detail;
     if (!d) return nothing;
-    const card = d.card;
+    const live = this.reviewCard;
+    const card = live && d.card ? { ...d.card, branch: live.branch, review: live.review } : d.card;
     const warnings = [...this.boardWarnings, ...d.warnings];
     const reason = card ? reasonText(card) : null;
     const status = STATUS_LINE[d.status];
@@ -480,7 +485,8 @@ export class BwDetail extends LitElement {
                   ? html`<span class="sensitive">${card.branch}</span>`
                   : nothing}${card.turn !== null ? html`<span>turn ${card.turn}</span>` : nothing}
               </p>
-              <p class="dir sensitive">${dirText(card.dir)}</p>`
+              <p class="dir sensitive">${dirText(card.dir)}</p>
+              ${reviewLine(card, Date.now())}`
           : nothing}
         ${status ? html`<p class="status">${status}</p>` : nothing}
       </section>

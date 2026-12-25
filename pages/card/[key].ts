@@ -214,8 +214,12 @@ export class CardPage extends LitroPage {
   render() {
     const d = this.detail();
     const view = this.membership?.feed.view;
+    // Checks and the branch can change without moving the conversation
+    // mark. Overlay only those fields, even if an older page read just ended.
+    const live = view?.cards.find(card => card.key === this.followKey());
     return html`<bw-detail
       .detail=${d}
+      .reviewCard=${live}
       .back=${this.back()}
       .state=${view?.state ?? 'fresh'}
       .asOf=${view?.asOf ?? d.at}
