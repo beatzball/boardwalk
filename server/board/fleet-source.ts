@@ -34,7 +34,8 @@ import {
 } from '../fleet/index.js';
 import { readsTranscript, summariseTranscript, type TranscriptHarness, type TranscriptSummary } from '../transcript/index.js';
 import { lastChars, questionLine, REPLY_CHARS } from '../transcript/text.js';
-import { harnessOf, paneKey, type PaneFacts, type RoostReply } from './build.js';
+import type { Store } from '../gate/store.js';
+import { harnessOf, paneKey, place, type PaneFacts, type RoostReply } from './build.js';
 import { FleetModel } from './model.js';
 import { gitProject, ProjectNames } from './project.js';
 import { MemorySource, type BoardChange, type BoardSnapshot, type CardSource, type CardTarget, type Viewer } from './source.js';
@@ -78,6 +79,7 @@ interface Kept {
 }
 
 export interface FleetSourceDeps {
+  marks?: Store;
   reader: FleetReader;
   summarise: (path: string, harness: TranscriptHarness) => Promise<TranscriptSummary>;
   /** A value that changes when the file does (its size and time), or `null` when there is no file. */
@@ -157,12 +159,67 @@ export class FleetSource implements CardSource {
     return this.readyPromise;
   }
 
-  snapshot(_viewer: Viewer): BoardSnapshot {
-    return this.store.snapshot();
+  private readonly readers = new Map<string, Set<(change: BoardChange) => void>>();
+
+  /** Private to the store. The feed never carries an agent session ID or cursor.
+   * A running turn with no earlier end has the same baseline as a fresh pane.
+   */
+  private endOf(card: Card): string {
+    if (card.group === 'ended') return JSON.stringify(['closed', card.since]);
+    return JSON.stringify(this.model.factsFor(card)?.ended ?? null);
+  }
+
+  private forViewer(card: Card, session: string): Card | null {
+    const marks = this.deps.marks;
+    if (!marks) return card;
+    const ended = this.endOf(card);
+    const died = card.group === 'ended';
+    const seen = marks.seen(session, card.key, died ? 'null' : ended);
+    if (died) return seen === ended ? null : { ...card, unread: true };
+    if (ended === 'null' || seen === ended) return card;
+    const facts = this.model.factsFor(card);
+    if (!facts) return { ...card, unread: true };
+    const { column, group, chip, reason } = place(facts, this.deps.now(), true);
+    return { ...card, unread: true, column, group, chip, reason };
+  }
+
+  snapshot(viewer: Viewer): BoardSnapshot {
+    const snap = this.store.snapshot();
+    const session = viewer.session;
+    if (!session || !this.deps.marks) return snap;
+    return { ...snap, cards: snap.cards.map(c => this.forViewer(c, session)).filter(c => c !== null) };
   }
 
   subscribe(viewer: Viewer, listener: (change: BoardChange) => void): () => void {
-    return this.store.subscribe(viewer, listener);
+    const session = viewer.session;
+    if (!session || !this.deps.marks) return this.store.subscribe(viewer, listener);
+    const tabs = this.readers.get(session) ?? new Set();
+    this.readers.set(session, tabs);
+    tabs.add(listener);
+    const unsubscribe = this.store.subscribe(viewer, change => {
+      if (change.t === 'hello') listener({ t: 'hello', ...this.snapshot(viewer) });
+      else if (change.t === 'card') {
+        const card = this.forViewer(change.card, session);
+        listener(card ? { t: 'card', card } : { t: 'gone', key: change.card.key });
+      } else listener(change);
+    });
+    return () => {
+      unsubscribe();
+      tabs.delete(listener);
+      if (!tabs.size) this.readers.delete(session);
+    };
+  }
+
+  markRead(session: string, key: string | null): void {
+    const marks = this.deps.marks;
+    if (!marks) throw new Error('No board store');
+    const one = key === null ? null : this.store.get(key);
+    if (key !== null && !one) return;
+    const cards = one ? [one] : this.store.snapshot().cards;
+    marks.markRead(session, new Map(cards.map(c => [c.key, this.endOf(c)])), key);
+    for (const listener of this.readers.get(session) ?? []) {
+      for (const card of cards) listener(card.group === 'ended' ? { t: 'gone', key: card.key } : { t: 'card', card });
+    }
   }
 
   /**
@@ -583,6 +640,7 @@ export class FleetSource implements CardSource {
   private tick(): void {
     if (!this.isReady || this.mode === 'stopped') return;
     this.model.expire(this.deps.now());
+    this.deps.marks?.forgetExpired(this.deps.now());
     this.publish();
   }
 
@@ -602,9 +660,10 @@ export class FleetSource implements CardSource {
   private rebuild(): void {
     const cards = this.model.cards(this.deps.now());
     const warnings = this.warnings();
-    this.sent = new Map(cards.map((c) => [c.key, JSON.stringify(c)]));
+    this.sent = new Map(cards.map((c) => [c.key, JSON.stringify([c, this.endOf(c)])]));
     this.sentWarnings = JSON.stringify(warnings);
     this.building = false;
+    if (this.mode === 'live' || this.mode === 'polling') this.deps.marks?.pruneMarks(new Set(this.sent.keys()));
     this.store.reset(cards, warnings);
     this.noteTargets(cards);
     this.markReady();
@@ -617,14 +676,16 @@ export class FleetSource implements CardSource {
     const keys = new Set<string>();
     for (const c of cards) {
       keys.add(c.key);
-      const json = JSON.stringify(c);
+      const json = JSON.stringify([c, this.endOf(c)]);
       if (this.sent.get(c.key) === json) continue;
+      if (!this.sent.has(c.key) && c.group !== 'ended') this.deps.marks?.seedCard(c.key, this.endOf(c));
       this.sent.set(c.key, json);
       this.store.put(c);
     }
     for (const key of [...this.sent.keys()]) {
       if (keys.has(key)) continue;
       this.sent.delete(key);
+      this.deps.marks?.forgetCard(key);
       this.store.remove(key);
     }
     this.noteTargets(cards);
@@ -686,6 +747,7 @@ async function fileStamp(path: string): Promise<string | null> {
 /** The source over the board's own environment. */
 export function createFleetSource(deps: Partial<FleetSourceDeps> = {}): FleetSource {
   return new FleetSource({
+    marks: deps.marks,
     reader: deps.reader ?? fleetReader(),
     summarise: deps.summarise ?? ((path, harness) => summariseTranscript(path, harness)),
     fileStamp: deps.fileStamp ?? fileStamp,

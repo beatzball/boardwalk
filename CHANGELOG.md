@@ -9,6 +9,10 @@ so here.
 
 ## [Unreleased]
 
+- Unread dots follow completed turns and new dialogs across tabs. Open a
+  card or mark all read, filter by Unread or Needs you, and press N to
+  jump to the next visible agent that needs you (#57).
+
 - The fleet map uses a shorter search hint so it fits in the search box
   on desktop and phone (#121).
 

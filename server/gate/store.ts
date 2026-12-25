@@ -1,10 +1,10 @@
 /**
- * The board's store: browser sessions, one-time links and the audit log.
+ * The board's store: browser sessions, one-time links, read marks and the audit log.
  *
  * One `node:sqlite` file, `board.db`, under `ROOST_EXT_STATE` when roost
  * starts the board, or under `data/` in a checkout (plan section 4.3). It holds
  * only what nothing else records (AGENTS.md section 8). Deleting it loses no
- * agent and no conversation: every browser needs a new link, and that is all.
+ * agent and no conversation: each browser needs a new link and starts with fresh marks.
  *
  * Secrets are stored as SHA-256 hashes. The cookie value and the link token
  * are each 32 random bytes, so a hash cannot be turned back into either, and
@@ -50,7 +50,7 @@ export function hashSecret(secret: string): string {
   return createHash('sha256').update(secret).digest('hex');
 }
 
-export type AuditVerdict = 'refuse' | 'session' | 'link';
+export type AuditVerdict = 'refuse' | 'session' | 'link' | 'read';
 
 export interface AuditRow {
   verdict: AuditVerdict;
@@ -134,6 +134,15 @@ export class Store {
         created_at   INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL
       );
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS seen (
+        browser TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+        card TEXT NOT NULL,
+        ended TEXT NOT NULL,
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (browser, card)
+      );
+      CREATE INDEX IF NOT EXISTS seen_card ON seen(card);
       CREATE TABLE IF NOT EXISTS links (
         token_hash TEXT PRIMARY KEY,
         created_at INTEGER NOT NULL,
@@ -202,6 +211,7 @@ export class Store {
       const row = lookup.get(hashSecret(cookie)) as { id: string; last_seen_at: number } | undefined;
       if (!row) continue;
       if (now - row.last_seen_at > SESSION_IDLE_MS) {
+        this.db.prepare('DELETE FROM seen WHERE browser = ?').run(row.id);
         expired = true;
         continue;
       }
@@ -211,6 +221,62 @@ export class Store {
       return { ok: true, id: row.id };
     }
     return { ok: false, reason: expired ? 'expired-session' : 'unknown-session' };
+  }
+
+  /** Tabs may all be closed while the board is still following roost. A
+   * new card starts at its first end for every returning browser, so a
+   * second turn before reconnecting can still be unread.
+   */
+  seedCard(key: string, ended: string): void {
+    this.db.prepare(`
+      INSERT OR IGNORE INTO seen (browser, card, ended, seen_at)
+      SELECT DISTINCT browser, ?, ?, ? FROM seen
+    `).run(key, ended, Date.now());
+  }
+
+  /** Seed a first visit once, even when two tabs connect together. */
+  seen(browser: string, key: string, ended: string): string {
+    const row = this.db.prepare('SELECT ended FROM seen WHERE browser = ? AND card = ?').get(browser, key);
+    if (row) return String(row.ended);
+    this.db.prepare('INSERT OR IGNORE INTO seen SELECT id, ?, ?, ? FROM sessions WHERE id = ?')
+      .run(key, ended, Date.now(), browser);
+    return ended;
+  }
+
+  markRead(browser: string, marks: Map<string, string>, key: string | null): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const put = this.db.prepare('INSERT OR REPLACE INTO seen VALUES (?, ?, ?, ?)');
+      const now = Date.now();
+      for (const [card, ended] of marks) put.run(browser, card, ended, now);
+      this.audit({
+        verdict: 'read',
+        reason: key === null ? 'mark-all' : 'open-card',
+        sessionId: browser,
+        method: 'POST',
+        path: key ?? undefined,
+      }, now);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  forgetCard(key: string): void {
+    this.db.prepare('DELETE FROM seen WHERE card = ?').run(key);
+  }
+
+  forgetExpired(now = Date.now()): void {
+    this.db.prepare('DELETE FROM seen WHERE browser IN (SELECT id FROM sessions WHERE last_seen_at < ?)')
+      .run(now - SESSION_IDLE_MS);
+  }
+
+  pruneMarks(keys: Set<string>): void {
+    this.forgetExpired();
+    for (const row of this.db.prepare('SELECT DISTINCT card FROM seen').all()) {
+      if (!keys.has(String(row.card))) this.forgetCard(String(row.card));
+    }
   }
 
   audit(row: AuditRow, now = Date.now()): void {

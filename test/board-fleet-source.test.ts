@@ -4,6 +4,11 @@
  * read, and which recorded replies a card may show. The real reader against
  * a real roost is test/integration/board-source.test.ts.
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SESSION_IDLE_MS, Store } from '../server/gate/store.js';
+import { FeedStream } from '../server/board/feed.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CLOSED_FOR_MS,
@@ -66,9 +71,10 @@ let reader: StandInReader;
 let summarised: string[];
 let stamp: string;
 
-function source(): FleetSource {
+function source(marks?: Store): FleetSource {
   return new FleetSource({
     reader,
+    marks,
     summarise: async (path) => {
       summarised.push(path);
       return { problem: 'missing', turn: null } as TranscriptSummary;
@@ -442,5 +448,106 @@ describe('where a card\'s conversation is (issue #8)', () => {
     const died = s.snapshot({ session: null }).cards.find((c) => c.key.startsWith('died:'));
     expect(died).toBeDefined();
     expect(s.target(died!.key)).toMatchObject({ open: false, replyPane: '%9', transcript: null });
+  });
+});
+
+describe('read marks through the fleet feed', () => {
+  const dir = () => mkdtempSync(join(tmpdir(), 'board-marks-'));
+  let root: string;
+  let marks: Store;
+  beforeEach(() => {
+    root = dir();
+    marks = Store.open(root);
+    reader.answers = [snapshot([recordedPane('%1')])];
+  });
+  afterEach(() => {
+    marks.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function startFleet() {
+    const fleet = source(marks);
+    running.push(fleet);
+    fleet.start();
+    return fleet;
+  }
+
+  it('drops marks for a removed card or an expired browser and retains live marks on reopen', () => {
+    const session = marks.createSession().id;
+    marks.seen(session, 'one', 'first');
+    marks.seen(session, 'two', 'second');
+    marks.close();
+    marks = Store.open(root);
+    expect(marks.seen(session, 'one', 'changed')).toBe('first');
+    marks.pruneMarks(new Set(['two']));
+    expect(marks.seen(session, 'one', 'changed')).toBe('changed');
+    expect(marks.seen(session, 'two', 'changed')).toBe('second');
+    marks.forgetExpired(Date.now() + SESSION_IDLE_MS + 1);
+    expect(marks.seen(session, 'two', 'changed')).toBe('changed');
+  });
+
+  it('shares reads across two feeds, isolates visitors and never consumes a running turn', async () => {
+    const fleet = startFleet();
+    const session = marks.createSession().id;
+    const a = new FeedStream(fleet, { session }, { model: 'm' });
+    const b = new FeedStream(fleet, { session }, { model: 'm' });
+    const first = JSON.parse((await a.next()).value!).cards[0];
+    expect(first.unread).toBe(false);
+    await b.next();
+    const line = async (feed: FeedStream) => JSON.parse((await feed.next()).value!).card;
+    const send = (to: string, turn: number | null, sessionId = 'one', ts = 100) =>
+      reader.follow.onLine(event({ pane: '%1', to, turn, ts, sessionId }));
+    send('done', 1);
+    expect(await line(a)).toMatchObject({ unread: true, column: 'done', group: 'done' });
+    expect((await line(b)).unread).toBe(true);
+    const other = { session: marks.createSession().id };
+    expect(fleet.snapshot(other).cards[0]).toMatchObject({ unread: false, column: 'idle' });
+    send('working', 2);
+    fleet.markRead(session, first.key);
+    expect(await line(b)).toMatchObject({ unread: false, turn: 2 });
+    send('done', 2);
+    expect((await line(a)).unread).toBe(true);
+    expect(fleet.snapshot(other).cards[0]?.unread).toBe(true);
+    fleet.markRead(session, null);
+    expect((await line(b)).unread).toBe(false);
+    expect(fleet.snapshot(other).cards[0]?.unread).toBe(true);
+    send('working', 1, 'two');
+    expect((await line(a)).unread).toBe(false);
+    send('blocked', 1, 'two');
+    expect((await line(a)).unread).toBe(true);
+    fleet.markRead(session, first.key);
+    reader.follow.onLine(event({ pane: '%1', event: 'blocked_on', to: 'blocked', cursor: 'second', turn: 1, sessionId: 'two' }));
+    expect((await line(b)).unread).toBe(true);
+    send('idle', null, 'two', 200);
+    fleet.markRead(session, null);
+    send('error', null, 'two', 201);
+    expect((await line(a)).unread).toBe(true);
+    expect(marks.auditRows().at(-1)).toMatchObject({ verdict: 'read', session_id: session });
+    a.close();
+    b.close();
+  });
+
+  it('seeds a later card, dismisses a crash per browser and rebuilds from a deleted store', async () => {
+    reader.answers.push(snapshot([recordedPane('%1'), recordedPane('%3')]));
+    const fleet = startFleet();
+    await fleet.ready();
+    const viewer = { session: marks.createSession().id };
+    expect(fleet.snapshot(viewer).cards).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(STATUS_EVERY_MS);
+    expect(fleet.snapshot(viewer).cards.map(c => c.unread)).toEqual([false, false]);
+    reader.follow.onLine(event({ pane: '%1', event: 'closed', from: 'working', ts: Date.now() / 1000 }));
+    const crash = fleet.snapshot(viewer).cards.find(c => c.group === 'ended')!;
+    expect(crash.unread).toBe(true);
+    fleet.markRead(viewer.session, crash.key);
+    expect(fleet.snapshot(viewer).cards).toHaveLength(1);
+    expect(fleet.snapshot({ session: marks.createSession().id }).cards.find(c => c.group === 'ended')?.unread).toBe(true);
+    reader.follow.onLine(event({ pane: '%3', to: 'done', turn: 3 }));
+    expect(fleet.snapshot(viewer).cards[0]?.unread).toBe(true);
+    marks.close();
+    rmSync(join(root, 'board.db'));
+    marks = Store.open(root);
+    const fresh = startFleet();
+    await fresh.ready();
+    expect(fresh.snapshot({ session: marks.createSession().id }).cards.map(c => c.unread)).toEqual([false, false]);
   });
 });

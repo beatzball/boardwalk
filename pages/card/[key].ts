@@ -5,6 +5,7 @@ import { LitroPage, pageReset } from '@beatzball/litro/runtime';
 import { afterEarlier, afterNewest, conversationMark, type CardDetail } from '../../board/detail.js';
 import { joinFeed, type Membership } from '../../board/feed-browser.js';
 import { decodePageDetail, failedDetail, keyFromParam, loadPageDetail } from '../../board/page-detail.js';
+import { markRead } from '../../server/board/read.server.js';
 import { cardDetail, earlierMessages } from '../../server/board/detail.server.js';
 import { filterQuery } from '../../board/sessions.js';
 import { PAGE_HEAD, tokens } from '../../components/tokens.js';
@@ -94,11 +95,24 @@ export class CardPage extends LitroPage {
     super.connectedCallback();
     if (isServer) return;
     const d = this.detail();
+    // Only opening the page consumes a turn. Live detail refreshes do not.
+    if (d.card) void this.markOpened(d.card.key);
     this.mark = conversationMark(d.card);
     this.membership = joinFeed(
       { model: d.model, at: d.at, cards: d.card ? [d.card] : [], warnings: [] },
       () => this.onFeed(),
     );
+  }
+
+  private async markOpened(key: string): Promise<void> {
+    if (await markRead({ key }).catch(() => false)) return;
+    if (!this.isConnected || key !== this.followKey()) return;
+    const detail = this.detail();
+    this.current = {
+      ...detail,
+      warnings: [...detail.warnings, { code: 'read-failed', text: 'Could not mark this card read. Reopen it to try again.' }],
+    };
+    this.requestUpdate();
   }
 
   disconnectedCallback(): void {

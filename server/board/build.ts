@@ -13,10 +13,9 @@
  * - **review state** (section 6, git and `gh`; #58): `review` is `null`, so
  *   every card in DONE is in its "Done" group, which is what section 7 says
  *   for review state that is unknown, except a died card (row 1), which is
- *   in "Ended unexpectedly";
- * - **unread** (section 8; #57): `false` for every card. Nothing on the board
- *   can mark a card read until the card detail (#8), so an unread mark would
- *   hold every finished card in DONE for good.
+ *   in "Ended unexpectedly".
+ *
+ * Unread is applied per browser by FleetSource (section 8).
  */
 import { basename } from 'node:path';
 import type { Card, CardPane, CardReply, Chip, Column, Group } from '../../board/card.js';
@@ -138,7 +137,7 @@ const row = (n: number, column: Column, chip: Chip, reason: string | null, group
 });
 
 /** The truth table (section 7). The first row that matches decides. Row 1 is `diedCard`; row 7 is Phase 2. */
-export function place(f: PaneFacts, nowMs: number): Place {
+export function place(f: PaneFacts, nowMs: number, unread = false): Place {
   const { state, pane } = f;
   const harness = harnessOf(pane);
   const s = f.summary;
@@ -169,7 +168,7 @@ export function place(f: PaneFacts, nowMs: number): Place {
     // A roost upgrade can leave earlier question turns badged as done.
     const question = questionOf(f, harness);
     if (question !== null) return row(11, 'waiting', 'waiting', question);
-    if (f.since !== null && nowMs / 1000 - f.since < DONE_FOR_S) return row(12, 'done', 'done', null, 'done');
+    if (unread || (f.since !== null && nowMs / 1000 - f.since < DONE_FOR_S)) return row(12, 'done', 'done', null, 'done');
     return row(13, 'idle', 'idle', f.since === null ? 'done' : `done ${ageText(f.since, nowMs)}`);
   }
   if (state === 'idle') return row(14, 'idle', 'idle', null);

@@ -5,6 +5,7 @@ import { LitroPage, pageReset } from '@beatzball/litro/runtime';
 import type { PageBoard } from '../board/card.js';
 import { decodePageBoard, loadPageBoard } from '../board/page-board.js';
 import type { BoardView } from '../board/feed-client.js';
+import { markRead } from '../server/board/read.server.js';
 import { joinFeed, type Membership } from '../board/feed-browser.js';
 import {
   FILTER_STORAGE_KEY,
@@ -75,6 +76,13 @@ export class HomePage extends LitroPage {
       }
     `,
   ];
+
+  private markFailed = false;
+
+  private async readAll(): Promise<void> {
+    this.markFailed = !(await markRead({ key: null }).catch(() => false));
+    this.requestUpdate();
+  }
 
   private membership: Membership | null = null;
   private decodedFrom: unknown = undefined;
@@ -165,9 +173,13 @@ export class HomePage extends LitroPage {
     const view = this.membership?.feed.view ?? viewOf(this.board());
     const filter = this.filter ?? this.serverFilter();
     return html`<bw-board
-      .view=${view}
+      .view=${this.markFailed ? {
+        ...view,
+        warnings: [...view.warnings, { code: 'write-failed', text: 'Could not mark all read. Try again.' }],
+      } : view}
       .filter=${filter}
       data-model=${view.model}
+      @bw-read-all=${this.readAll}
       @bw-filter=${this.onFilter}
     ></bw-board>`;
   }

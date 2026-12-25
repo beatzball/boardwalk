@@ -41,6 +41,27 @@ interface Entry extends PaneFacts {
   eventAt: number | null;
   /** `ts` of the pane's last event line, for `since` when roost gives none. */
   lastEventTs: number | null;
+  /** A later working line must not move the read boundary. */
+  ended?: End;
+}
+
+interface End {
+  session: string | null;
+  turn: number | null;
+  at: number;
+  kind: string;
+}
+
+/** A dialog can arrive within a numbered turn, even in the same second. */
+function noteEnd(entry: Entry, e: RoostEvent): void {
+  const dialog = e.event === 'blocked_on' || e.to === 'blocked';
+  if (!dialog && e.to !== 'done' && e.to !== 'error' && e.to !== 'idle') return;
+  entry.ended = {
+    session: e.sessionId ?? entry.pane.sessionId,
+    turn: e.turn,
+    at: e.ts,
+    kind: dialog ? e.cursor : e.to ?? '',
+  };
 }
 
 interface Died {
@@ -143,6 +164,7 @@ export class FleetModel {
       if (e.server !== this.server) continue;
       const entry = this.panes.get(e.pane);
       if (!entry || (e.event !== 'state' && e.event !== 'blocked_on')) continue;
+      noteEnd(entry, e);
       entry.turn = e.turn;
       entry.lastEventTs = e.ts;
       if (entry.since === null) entry.since = e.ts;
@@ -166,6 +188,7 @@ export class FleetModel {
     }
     if (e.event !== 'state' && e.event !== 'blocked_on') return { unknownPane: false, newServer: false };
     if (!entry) return { unknownPane: true, newServer: false };
+    noteEnd(entry, e);
     entry.state = e.to;
     entry.since = e.ts;
     entry.turn = e.turn;
@@ -204,6 +227,11 @@ export class FleetModel {
 
   private cardOf(f: PaneFacts, nowMs: number): Card {
     return paneCard(f, nowMs, this.home, this.projectOf(rawDir(f)));
+  }
+
+  factsFor(card: Card): Entry | undefined {
+    const entry = card.pane && this.panes.get(card.pane.id);
+    return entry && paneKey(entry.pane) === card.key ? entry : undefined;
   }
 
   /** Every card, unsorted: the page sorts (board/columns.ts). */
