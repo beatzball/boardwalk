@@ -9,6 +9,10 @@ so here.
 
 ## [Unreleased]
 
+- Unread dots follow completed turns and new dialogs across tabs. Open a
+  card or mark all read, filter by Unread or Needs you, and press N to
+  jump to the next visible agent that needs you (#57).
+
 - Card detail can render a Markdown reply containing two consecutive low
   surrogates without interrupting the server (#136).
 

@@ -18,7 +18,7 @@
  * chip is marked while one of its agents needs you.
  */
 import { LitElement, css, html, nothing } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import type { BoardView } from '../board/feed-client.js';
 import { arrange, drawnColumns } from '../board/columns.js';
 import { clockText, showingText, summaryText } from '../board/display.js';
@@ -28,7 +28,7 @@ import {
   searchWithFilter,
   selecting,
   sessionSelected,
-  sessionShown,
+  sessionOf,
   sessionsOf,
   shows,
   toggled,
@@ -94,7 +94,7 @@ export class BwBoard extends LitElement {
       }
 
       /* The session chips: a row of their own under the name. */
-      .sessions {
+      .reading, .sessions {
         flex-basis: 100%;
         display: flex;
         flex-wrap: wrap;
@@ -102,7 +102,7 @@ export class BwBoard extends LitElement {
         gap: var(--bw-space-2);
         margin-top: var(--bw-space-3);
       }
-      .sessions button {
+      .reading button, .sessions button {
         display: inline-flex;
         align-items: center;
         gap: 0.4rem;
@@ -119,14 +119,14 @@ export class BwBoard extends LitElement {
         cursor: pointer;
         transition: border-color var(--bw-quick), background-color var(--bw-quick);
       }
-      .sessions button:hover {
+      .reading button:hover, .sessions button:hover {
         border-color: var(--bw-ink);
       }
       /* A chip that is on, filled as Signal's pills are: a selected
          session, "All" while no session is selected, and "Group by
          session" while it groups. A chip that is off stays plain, never
          struck through: off means "not selected", not "hidden" (#102). */
-      .sessions button[aria-pressed='true'] {
+      .reading button[aria-pressed='true'], .sessions button[aria-pressed='true'] {
         border-color: var(--bw-ink);
         background: var(--bw-ink);
         color: var(--bw-surface);
@@ -232,20 +232,70 @@ export class BwBoard extends LitElement {
     this.dispatchEvent(new CustomEvent<SessionFilter>('bw-filter', { detail: next }));
   }
 
-  private chips(view: BoardView, filter: SessionFilter) {
+  @state() private unreadOnly = false;
+  @state() private needOnly = false;
+
+  private readonly jump = (event: KeyboardEvent) => {
+    if (event.key !== 'n' || event.altKey || event.metaKey || event.ctrlKey || event.defaultPrevented) return;
+    if ((event.composedPath()[0] as HTMLElement)?.matches('input, textarea, select, [contenteditable]')) return;
+    event.preventDefault();
+    this.nextAgent();
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (typeof document !== 'undefined') document.addEventListener('keydown', this.jump);
+  }
+
+  disconnectedCallback(): void {
+    if (typeof document !== 'undefined') document.removeEventListener('keydown', this.jump);
+    super.disconnectedCallback();
+  }
+
+  // A click focuses Next before its handler runs. Keep the last target
+  // by URL so a feed reorder or a session regroup can replace the link.
+  private lastJump: string | null = null;
+
+  private rememberAgent(event: FocusEvent): void {
+    const link = event.composedPath()[0];
+    if (link instanceof HTMLAnchorElement && link.matches('article[data-needs] h3 a')) this.lastJump = link.href;
+  }
+
+  private nextAgent(): void {
+    const links = Array.from(this.renderRoot.querySelectorAll('bw-column')).flatMap(column =>
+      Array.from(column.shadowRoot?.querySelectorAll<HTMLAnchorElement>('article[data-needs] h3 a') ?? []));
+    if (!links.length) return;
+    // Moves inside one column's shadow root need not bubble a focus
+    // change to the board. Prefer the link that still has keyboard focus.
+    const focused = links.findIndex(link => link.matches(':focus'));
+    const current = focused >= 0 ? focused : links.findIndex(link => link.href === this.lastJump);
+    const next = links[(current + 1) % links.length];
+    if (!next) return;
+    this.lastJump = next.href;
+    next.focus({ preventScroll: true });
+    next.scrollIntoView({ block: 'center' });
+  }
+
+  private chips(view: BoardView, filter: SessionFilter, matching: BoardView['cards'], shown: BoardView['cards']) {
     const filtered = selecting(filter);
+    const reading = this.unreadOnly || this.needOnly;
+    const onBoard = new Set(view.cards.map(sessionOf));
+    if (onBoard.size < 2 && !filtered && !filter.grouped && !reading) return nothing;
+    // The number counts matches, but a dialog still needs an answer
+    // after it has been read. Keep the warning for the whole session.
     const sessions = sessionsOf(view.cards, filter.only ?? []);
-    if (sessions.length < 2 && !filtered && !filter.grouped) return nothing;
-    const onBoard = sessions.filter((s) => s.cards > 0);
-    const shownSessions = onBoard.filter((s) => sessionShown(filter, s.key)).length;
-    const shownAgents = view.cards.filter((c) => shows(filter, c)).length;
+    if (reading) {
+      const counts = new Map(sessionsOf(matching).map(s => [s.key, s.cards]));
+      for (const session of sessions) session.cards = counts.get(session.key) ?? 0;
+    }
+    const shownSessions = new Set(shown.map(sessionOf)).size;
     return html`<div class="sessions" role="group" aria-label="Sessions">
         <button
           type="button"
           aria-pressed=${filtered ? 'false' : 'true'}
           @click=${() => this.change({ ...filter, only: null })}
         >
-          All <span class="n">${view.cards.length}</span>
+          All <span class="n">${matching.length}</span>
         </button>
         ${sessions.map(
           (s) => html`<button
@@ -269,8 +319,8 @@ export class BwBoard extends LitElement {
           Group by session
         </button>
       </div>
-      <p class="showing" role="status">${filtered
-        ? showingText(shownSessions, onBoard.length, shownAgents, view.cards.length)
+      <p class="showing" role="status">${filtered || reading
+        ? showingText(shownSessions, onBoard.size, shown.length, view.cards.length, reading)
         : nothing}</p>`;
   }
 
@@ -278,24 +328,35 @@ export class BwBoard extends LitElement {
     const view = this.view;
     if (!view) return nothing;
     const filter = this.filter;
-    const filtered = selecting(filter);
-    const shown = filtered ? view.cards.filter((c) => shows(filter, c)) : view.cards;
+    const reading = this.unreadOnly || this.needOnly;
+    const matching = reading
+      ? view.cards.filter(c => (!this.unreadOnly || c.unread) && (!this.needOnly || needsYou(c)))
+      : view.cards;
+    const shown = selecting(filter) ? matching.filter(c => shows(filter, c)) : matching;
     const columns = arrange(shown);
-    const hidden = filtered ? arrange(view.cards.filter((c) => !shows(filter, c))) : null;
+    const all = arrange(view.cards);
     // Every agent counts in the summary, shown or not, so a filter never
     // hides that one needs you; it only says how many of those are hidden.
     const needYou = view.cards.filter(needsYou).length;
-    const hiddenNeedYou = filtered ? view.cards.filter((c) => needsYou(c) && !shows(filter, c)).length : 0;
+    const hiddenNeedYou = needYou - shown.filter(needsYou).length;
     // A card's link carries the filter, so the card's "Back to the board"
     // comes back to this view, not to what the browser kept (PR #90 review).
     const linkSearch = searchWithFilter('', filter);
     return html`
       <header class="top">
         <h1>boardwalk</h1>
-        <p class="summary">${summaryText(view.cards.length, needYou, hiddenNeedYou)}</p>
+        <p class="summary">${summaryText(view.cards.length, needYou, hiddenNeedYou, reading)}</p>
         <a class="graph-link" href="/graph">Fleet graph</a>
         <p class="live" data-state=${view.state}>${liveText(view)}</p>
-        ${this.chips(view, filter)}
+        <div class="reading" role="group" aria-label="Read status">
+          <button aria-pressed=${!this.unreadOnly} @click=${() => this.unreadOnly = false}>All</button>
+          <button aria-pressed=${this.unreadOnly} @click=${() => this.unreadOnly = true}>Unread</button>
+          <button aria-pressed=${this.needOnly} @click=${() => this.needOnly = !this.needOnly}>Needs you</button>
+          <button aria-keyshortcuts="n" @click=${this.nextAgent}>Next <kbd>N</kbd></button>
+          <button @click=${() => this.dispatchEvent(new CustomEvent('bw-read-all'))}>Mark all read</button>
+        </div>
+        ${this.unreadOnly && !shown.length ? html`<p role="status">No unread cards match these filters.</p>` : nothing}
+        ${this.chips(view, filter, matching, shown)}
       </header>
       ${view.state === 'dropped'
         ? html`<p class="dropped" role="alert">
@@ -308,14 +369,15 @@ export class BwBoard extends LitElement {
             ${view.warnings.map((w) => html`<li data-code=${w.code}>${w.text}</li>`)}
           </ul>`
         : nothing}
-      <div class="columns" data-state=${view.state}>
-        ${drawnColumns(arrange(view.cards)).map(
+      <div class="columns" @focusin=${this.rememberAgent} data-state=${view.state}>
+        ${drawnColumns(all).map(
           (c) =>
             html`<bw-column
               .column=${c}
               .cards=${columns.get(c)!}
               .now=${view.now}
-              .hiddenCount=${hidden?.get(c)?.length ?? 0}
+              .hiddenCount=${all.get(c)!.length - columns.get(c)!.length}
+              .readFiltered=${reading}
               .grouped=${filter.grouped}
               .linkSearch=${linkSearch}
             ></bw-column>`,

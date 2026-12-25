@@ -16,6 +16,7 @@
  * reply's question, an error), the directory, project and branch, the prompt
  * and the reply.
  */
+import { needsYou } from '../board/sessions.js';
 import { css, html, nothing, type TemplateResult } from 'lit';
 import type { Card } from '../board/card.js';
 import { detailPath } from '../board/detail.js';
@@ -71,12 +72,13 @@ export function cardView(card: Card, now: number, search = ''): TemplateResult {
   const id = nameId(card.key);
 
   return html`
-    <article class=${card.origin === 'outside' ? 'card outside' : 'card'} aria-labelledby=${id} data-chip=${card.chip} ?data-lit=${card.column === 'attention'}>
+    <article class=${card.origin === 'outside' ? 'card outside' : 'card'} aria-labelledby=${id} data-chip=${card.chip} ?data-needs=${needsYou(card)} ?data-lit=${card.column === 'attention'}>
       <header>
         ${harnessBadge(card.harness)}
         <h3 id=${id}>
-          ${card.unread ? html`<span class="unread" aria-hidden="true"></span><span class="vh">Unread: </span>` : nothing}<a
+          ${card.unread ? html`<span class="unread" aria-hidden="true"></span>` : nothing}<a
             class="sensitive"
+            aria-description=${card.unread ? 'Unread' : nothing}
             href=${`${detailPath(card.key)}${search}`}
             >${nameText(card)}</a
           >

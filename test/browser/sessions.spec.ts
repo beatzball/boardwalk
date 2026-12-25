@@ -24,7 +24,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Locator, Page } from '@playwright/test';
-import { startRoostServer, type RoostServer } from '../lib/roost-server.js';
+import { startRoostServer, type FakeAgent, type RoostServer } from '../lib/roost-server.js';
 import { expect, startBoard, test, type StartedBoard } from './fixtures.js';
 import { expectShown } from './visible.js';
 
@@ -74,6 +74,7 @@ async function expectPressed(page: Page, pressed: { all: boolean; alpha: boolean
 }
 
 let server: RoostServer;
+let finished: FakeAgent;
 let board: StartedBoard;
 
 test.describe.configure({ mode: 'serial' });
@@ -89,12 +90,12 @@ test.beforeAll(async () => {
 
   const alpha = await server.spawnAgent({ name: 'alpha-agent', tmuxSession: 'alpha' });
   const beta = await server.spawnAgent({ name: 'beta-agent', tmuxSession: 'beta' });
-  const betaDone = await server.spawnAgent({ name: 'beta-done', tmuxSession: 'beta' });
+  finished = await server.spawnAgent({ name: 'beta-done', tmuxSession: 'beta' });
   await alpha.working();
   await beta.working();
   await beta.blocked('Bash', { command: 'rm -rf build/' });
-  await betaDone.working();
-  await betaDone.done('Finished.');
+  await finished.working();
+  await finished.done('Finished.');
   board = await startBoard(server, env);
 });
 
@@ -321,7 +322,99 @@ test('on a phone, every chip is in reach', async ({ browser }) => {
   await page.context().close();
 });
 
-// Last, because it adds a session the tests above do not count.
+test('read filters count visible cards and explain hidden cards with and without grouping', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await openBoard(page);
+  await chip(page, 'beta').click();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Unread').click();
+  for (const grouped of [false, true]) {
+    if (grouped) await groupChip(page).click();
+    await expectShown(page.getByText('Showing 0 of 2 sessions, 0 of 3 agents', { exact: true }));
+    await expectShown(chip(page, 'beta').locator('.need'));
+    await expect(chip(page, 'beta')).toHaveAccessibleName(/^beta 0 ?, 1 needs you$/);
+    await expectShown(column(page, 'Attention').getByText('1 more hidden by filters', { exact: true }));
+    await expect(page.locator('bw-board p.summary')).toHaveText('3 agents, 1 needs you, hidden by filters');
+    await expect(column(page, 'Attention').locator('.empty')).toHaveCount(0);
+    await expect(page.getByRole('article')).toHaveCount(0);
+  }
+  await button('All').click();
+  await button('Needs you').click();
+  await expectShown(page.getByText('Showing 1 of 2 sessions, 1 of 3 agents', { exact: true }));
+  await expectShown(cardIn(page, 'Attention', 'beta-agent'));
+  await expectShown(column(page, 'Done').getByText('1 more hidden by filters', { exact: true }));
+  await page.context().close();
+});
+
+test('unread and needs you compose with session chips, grouping and the N key', async ({ browser }) => {
+  const page = await openOn(browser, board);
+  await openBoard(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const dot = page.locator('article .unread');
+  await expect(dot).toHaveCount(0);
+  await finished.working();
+  await expectShown(cardIn(page, 'Working', 'beta-done'));
+  await finished.blocked('Bash', { command: 'make check' });
+  await expectShown(dot);
+  await expectShown(button('Next N'));
+  await chip(page, 'beta').click();
+  await groupChip(page).click();
+  await expectShown(button('Unread'));
+  await button('Unread').click();
+  await button('Needs you').click();
+  await expectShown(dot);
+  await expectNotShown(cardIn(page, 'Attention', 'beta-agent'));
+  await page.keyboard.press('n');
+  const link = page.getByRole('link', { name: 'beta-done', exact: true });
+  await expect(link).toBeFocused();
+  await expect(link).toHaveAccessibleDescription('Unread');
+  await expectShown(link);
+  // Plant a missing dot to prove the visibility assertion catches it.
+  await dot.evaluate(el => el.setAttribute('style', 'display:none'));
+  await expect(expectShown(dot, { timeout: 350 })).rejects.toThrow();
+  await dot.evaluate(el => el.removeAttribute('style'));
+  await button('All').click();
+  await button('Needs you').click();
+  await allChip(page).click();
+  await groupChip(page).click();
+  // The two blocked agents are now both shown. A pointer focuses the
+  // button before its click, while N leaves focus on the current link.
+  const first = page.getByRole('link', { name: 'beta-agent', exact: true });
+  await first.focus();
+  for (const jump of [() => button('Next N').click(), () => page.keyboard.press('n')]) {
+    for (const target of [link, first, link, first]) {
+      await jump();
+      await expect(target).toBeFocused();
+      await expectShown(target);
+    }
+  }
+  const sizes = [[1440, 900, 'dark'], [1440, 900, 'light'], [390, 844, 'dark']] as const;
+  for (const [width, height, theme] of sizes) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: theme });
+    await expectShown(dot);
+    await expectShown(button('Mark all read'));
+    await expectShown(button('Next N'));
+    await expectShown(button('Unread'));
+    await expectShown(button('Needs you'));
+    if (process.env.UNREAD_SHOTS) {
+      await page.screenshot({ path: process.env.UNREAD_SHOTS + '/' + width + '-' + theme + '.png' });
+    }
+  }
+  const tab = await page.context().newPage();
+  await openBoard(tab);
+  await link.click();
+  await expectShown(page.getByRole('heading', { name: 'beta-done', level: 1 }));
+  await expect(tab.locator('article .unread')).toHaveCount(0);
+  await finished.working();
+  await finished.done('Checked.');
+  await expectShown(tab.locator('article .unread'));
+  await tab.getByRole('button', { name: 'Mark all read' }).click();
+  await expect(tab.locator('article .unread')).toHaveCount(0);
+  await page.context().close();
+});
+
+// Adds a session the tests above do not count.
 test('a session that starts while a selection is on is not shown, and its chip still counts it', async ({
   browser,
 }) => {

@@ -14,13 +14,15 @@
  * name order, and a server that is about to refuse its host must not open the
  * store or print a link first.
  *
- * Under `litro dev` this does nothing. The dev worker only ever sees the dev
+ * Under `litro dev` only the session lookup runs here. The dev worker only ever sees the dev
  * server's proxy, over a Unix socket, so it has no peer address to check; the
  * dev gate runs in the dev server itself, ahead of its own static files
  * (nitro.config.ts, `devHandlers`).
  */
 import type { NitroApp } from 'nitropack/types';
-import { createGate, printLink } from '../gate/gate.js';
+import { defineEventHandler } from 'h3';
+import { cookieValues } from '../gate/policy.js';
+import { createGate, printLink, SESSION_COOKIE } from '../gate/gate.js';
 import { stateDir, Store } from '../gate/store.js';
 
 /**
@@ -31,8 +33,25 @@ import { stateDir, Store } from '../gate/store.js';
  */
 declare const __BOARDWALK_GATE_OFF__: boolean | undefined;
 
+/** The fleet shares the gate's connection and browser identities. */
+export let boardStore: Store | undefined;
+
 export default function requestGate(nitroApp: NitroApp) {
-  if (process.dev) return;
+  if (process.dev) {
+    // The front server ran the gate. Its worker has a separate request
+    // context, so look the forwarded cookie up again for the viewer.
+    const store = Store.open(stateDir());
+    boardStore = store;
+    nitroApp.h3App.stack.unshift({
+      route: '',
+      handler: defineEventHandler(event => {
+        const session = store.findSession(cookieValues(event.node.req.headers.cookie, SESSION_COOKIE));
+        if (session.ok) event.context.boardwalkSession = session.id;
+      }),
+    });
+    nitroApp.hooks.hook('close', () => store.close());
+    return;
+  }
 
   const checksOff = typeof __BOARDWALK_GATE_OFF__ !== 'undefined' && __BOARDWALK_GATE_OFF__ === true;
   if (checksOff) {
@@ -40,6 +59,7 @@ export default function requestGate(nitroApp: NitroApp) {
   }
 
   const store = Store.open(stateDir());
+  boardStore = store;
   nitroApp.h3App.stack.unshift({ route: '', handler: createGate(store, { checksOff }) });
 
   // The port the node-server entry is about to listen on, read the way it

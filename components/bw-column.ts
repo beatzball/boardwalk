@@ -124,8 +124,9 @@ export class BwColumn extends LitElement {
   @property({ type: Number }) now = 0;
   /** Set while the column holds a card, for the ATTENTION bar. */
   @property({ type: Boolean, reflect: true }) filled = false;
-  /** Cards this column holds in sessions the filter hides (issue #81). */
+  /** Cards in this column excluded by the active filters. */
   @property({ type: Number }) hiddenCount = 0;
+  @property({ type: Boolean }) readFiltered = false;
   /** Group the cards under a heading per session (issue #81). */
   @property({ type: Boolean }) grouped = false;
   /** The board's filter as a query, for each card's link (issue #81). */
@@ -185,7 +186,7 @@ export class BwColumn extends LitElement {
     return html`
       <section aria-label=${label}>
         <h2>${label} ${this.cards.length ? html`<span class="count">${this.cards.length}</span>` : nothing}</h2>
-        ${this.hiddenCount ? html`<p class="hidden">${hiddenText(this.hiddenCount)}</p>` : nothing} ${body}
+        ${this.hiddenCount ? html`<p class="hidden">${hiddenText(this.hiddenCount, this.readFiltered)}</p>` : nothing} ${body}
       </section>
     `;
   }

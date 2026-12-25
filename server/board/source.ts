@@ -63,6 +63,8 @@ export interface CardTarget {
 export interface CardSource {
   /** Resolves once the first board is built. */
   ready(): Promise<void>;
+  /** The gated read action. A null key covers the fleet, including hidden cards. */
+  markRead?(session: string, key: string | null): void;
   /** The board now, as this viewer sees it. Call after `ready()`. */
   snapshot(viewer: Viewer): BoardSnapshot;
   /** Every change from now on, as this viewer sees it. Returns the way to stop. */

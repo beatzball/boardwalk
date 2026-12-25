@@ -35,9 +35,12 @@ export const GROUP_LABEL: Record<Group, string> = {
 };
 
 /** The board's line under its name: how many agents, and how many need you (issue #81: and how many of those the filter hides). */
-export function summaryText(total: number, needYou: number, hiddenNeedYou = 0): string {
+export function summaryText(total: number, needYou: number, hiddenNeedYou = 0, readFiltered = false): string {
   let text = total === 1 ? '1 agent' : `${total} agents`;
   if (needYou) text += `, ${needYou} ${needYou === 1 ? 'needs' : 'need'} you`;
+  if (readFiltered && hiddenNeedYou) {
+    return text + (hiddenNeedYou === needYou ? ', hidden by filters' : `, ${hiddenNeedYou} of them hidden by filters`);
+  }
   if (hiddenNeedYou) {
     text +=
       hiddenNeedYou === needYou
@@ -50,18 +53,19 @@ export function summaryText(total: number, needYou: number, hiddenNeedYou = 0): 
 }
 
 /** What the session filter shows, in words (issue #81). */
-export function showingText(sessions: number, ofSessions: number, agents: number, ofAgents: number): string {
+export function showingText(sessions: number, ofSessions: number, agents: number, ofAgents: number, readFiltered = false): string {
   // Clicks can no longer show no session (issue #102), but a selection can
   // still name only sessions with no agent now: one whose agents all
   // closed, or a bookmark's that is gone. Say so plainly, not "Showing 0 of 2".
-  if (sessions === 0 && agents === 0) {
+  if (!readFiltered && sessions === 0 && agents === 0) {
     return `Showing no sessions. ${ofAgents === 1 ? 'The 1 agent is' : `All ${ofAgents} agents are`} hidden.`;
   }
   return `Showing ${sessions} of ${ofSessions} ${ofSessions === 1 ? 'session' : 'sessions'}, ${agents} of ${ofAgents} ${ofAgents === 1 ? 'agent' : 'agents'}`;
 }
 
 /** A column's line about the cards it holds in hidden sessions. */
-export function hiddenText(n: number): string {
+export function hiddenText(n: number, readFiltered = false): string {
+  if (readFiltered) return `${n} more hidden by filters`;
   return n === 1 ? '1 more in a hidden session' : `${n} more in hidden sessions`;
 }
 
