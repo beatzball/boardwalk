@@ -8,13 +8,7 @@
  * the truth table of section 7, read from the top; each row is one unit test
  * in test/board-truth.test.ts. The fields follow section 5's order of trust.
  *
- * Not built in Phase 1's first board, and why (each has an issue):
- *
- * - **review state** (section 6, git and `gh`; #58): `review` is `null`, so
- *   every card in DONE is in its "Done" group, which is what section 7 says
- *   for review state that is unknown, except a died card (row 1), which is
- *   in "Ended unexpectedly".
- *
+ * FleetSource adds shared review reads (section 6).
  * Unread is applied per browser by FleetSource (section 8).
  */
 import { basename } from 'node:path';

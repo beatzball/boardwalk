@@ -21,6 +21,7 @@
  * and motion come from components/tokens.ts, as do the live pill, the
  * notices and the state colours of the head, which the board shares.
  */
+import { reviewLine } from './card-view.js';
 import { LitElement, css, html, isServer, nothing, type PropertyValues } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -115,6 +116,8 @@ export const detailStyles = css`
     margin-bottom: var(--bw-space-5);
   }
 
+  .review { display: flex; flex-wrap: wrap; gap: 0.75em; }
+  .review .vh { position: absolute; clip-path: inset(50%); }
   /* The card, as the board draws it but bigger: lit when it is in
      ATTENTION (stateStyles in tokens.ts). */
   .head {
@@ -480,7 +483,8 @@ export class BwDetail extends LitElement {
                   ? html`<span class="sensitive">${card.branch}</span>`
                   : nothing}${card.turn !== null ? html`<span>turn ${card.turn}</span>` : nothing}
               </p>
-              <p class="dir sensitive">${dirText(card.dir)}</p>`
+              <p class="dir sensitive">${dirText(card.dir)}</p>
+              ${reviewLine(card, Date.now())}`
           : nothing}
         ${status ? html`<p class="status">${status}</p>` : nothing}
       </section>

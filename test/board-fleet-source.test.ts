@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SESSION_IDLE_MS, Store } from '../server/gate/store.js';
+import { GitReader } from '../server/board/review.js';
 import { FeedStream } from '../server/board/feed.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -484,6 +485,37 @@ describe('read marks through the fleet feed', () => {
     expect(marks.seen(session, 'two', 'changed')).toBe('second');
     marks.forgetExpired(Date.now() + SESSION_IDLE_MS + 1);
     expect(marks.seen(session, 'two', 'changed')).toBe('changed');
+  });
+
+  it('refreshes once for a shared directory while only one live viewer has it in Done', async () => {
+    const checkout = vi.spyOn(GitReader.prototype, 'checkout').mockResolvedValue({
+      repo: 'local', github: null, branch: 'topic', ahead: 2, behind: 0, dirty: false, added: 0, removed: 0,
+    });
+    try {
+      const fleet = startFleet();
+      await fleet.ready();
+      const viewer = { session: marks.createSession().id };
+      const key = fleet.snapshot(viewer).cards[0]!.key;
+      const off = fleet.subscribe(viewer, () => {});
+      reader.follow.onLine(event({ pane: '%1', to: 'done', turn: 1, ts: 100, sessionId: 'one' }));
+      await vi.advanceTimersByTimeAsync(0);
+      reader.answers.push(snapshot([recordedPane('%1', { state: 'done', since: 100 })]));
+      const other = { session: marks.createSession().id };
+      const leave = fleet.subscribe(other, () => {});
+      expect(fleet.snapshot(other).cards[0]?.column).toBe('idle');
+      expect(fleet.snapshot(viewer).cards[0]).toMatchObject({ column: 'done', group: 'review', branch: 'topic' });
+      expect(checkout).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(checkout).toHaveBeenCalledTimes(2);
+      off();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(checkout).toHaveBeenCalledTimes(2);
+      await fleet.reviewDetail(key);
+      expect(checkout).toHaveBeenCalledTimes(3);
+      leave();
+    } finally {
+      checkout.mockRestore();
+    }
   });
 
   it('shares reads across two feeds, isolates visitors and never consumes a running turn', async () => {

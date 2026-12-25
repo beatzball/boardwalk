@@ -12,13 +12,35 @@ export const GIT_TIMEOUT_MS = 5_000;
 /** At most this many git processes at once (section 9). */
 const AT_ONCE = 4;
 
+// Project discovery and review reads spend the same four slots.
+let active = 0;
+const waiting: Array<() => void> = [];
+
+export async function gitRead(dir: string, args: string[], env: NodeJS.ProcessEnv = process.env) {
+  if (active >= AT_ONCE) await new Promise<void>(resolve => waiting.push(resolve));
+  else active++;
+  try {
+    return await runChild('git', [
+      '--no-optional-locks', '--no-pager', '-C', dir,
+      '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+      '-c', 'core.untrackedCache=false', '-c', 'core.preloadIndex=false',
+      '-c', 'diff.autoRefreshIndex=false', '-c', 'maintenance.auto=false',
+      '-c', 'core.pager=cat', '-c', 'log.showSignature=false', ...args,
+    ], {
+      env: { ...env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1',
+        GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' },
+      timeoutMs: GIT_TIMEOUT_MS,
+    });
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
+  }
+}
+
 /** The main checkout's folder name for `dir`, or `null` when it is not in a repository or git failed. */
 export async function gitProject(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const r = await runChild(
-    'git',
-    ['--no-optional-locks', '-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-    { env: { ...env, GIT_OPTIONAL_LOCKS: '0' }, timeoutMs: GIT_TIMEOUT_MS },
-  );
+  const r = await gitRead(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'], env);
   if (r.outcome !== 'ok') return null;
   const common = r.stdout.trim();
   if (!isAbsolute(common)) return null;

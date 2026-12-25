@@ -9,6 +9,10 @@ so here.
 
 ## [Unreleased]
 
+- Done cards now show local changes, commits ahead and behind, and open
+  pull requests with their checks. Landing and Ready for review group
+  cards that still need work (#58).
+
 - Unread dots follow completed turns and new dialogs across tabs. Open a
   card or mark all read, filter by Unread or Needs you, and press N to
   jump to the next visible agent that needs you (#57).

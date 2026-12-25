@@ -5,6 +5,17 @@ measured, how, on which versions, and when, so a reader can repeat it. Plan
 section 10 lists what still has to be measured; issue #10 tracks the five
 unknowns from plan section 8.
 
+## Reading review state (issue #58)
+
+On 2026-12-25, with Git 2.50.1 and Node 24.22.1 on macOS, a first
+`GitReader.checkout` took 87 ms. The next ten reads had a median of 75 ms
+and a range of 69 to 123 ms. To repeat, initialise a temporary repository
+with one empty commit, set `refs/remotes/origin/main` to that commit, and
+time eleven consecutive reads of the clean directory with one reader.
+The first read discovers the default branch. The next ten reuse its name
+and read the current commit counts each time. This measures the local
+commands, with no remote or network call.
+
 ## Close reasons (issue #69)
 
 Measured 2026-12-02 with roost 0.18.0 and tmux 3.6 on a throwaway server

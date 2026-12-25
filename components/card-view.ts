@@ -50,6 +50,33 @@ function nameId(key: string): string {
   return `name-${key.replace(/[^\w:.-]/g, '_')}`;
 }
 
+export function reviewLine(card: Card, now: number) {
+  if (!card.review) return nothing;
+  const review = reviewView(card.review);
+  const age = ageText(card.review.at, now);
+  if (!review) return age === 'just now' ? nothing : html`<p class="review">Checked ${age}</p>`;
+  return html`<p class="review">
+    ${review.pr
+      ? html`<span
+          >${review.pr.text} ${review.pr.draft ? 'draft' : 'open'}${review.pr.checks
+            ? html` <span class="check-${review.pr.checks}" title=${CHECKS_TEXT[review.pr.checks]}
+                  >${CHECK_MARK[review.pr.checks]}</span
+                ><span class="vh">${CHECKS_TEXT[review.pr.checks]}</span>`
+            : nothing}</span
+        >`
+      : nothing}
+    ${review.size
+      ? html`<span
+          ><span class="added">+${card.review.added}</span>
+          <span class="removed">−${card.review.removed}</span></span
+        >`
+      : nothing}
+    ${review.dirty ? html`<span title="uncommitted changes">● uncommitted</span>` : nothing}
+    ${review.aheadBehind ? html`<span>${review.aheadBehind}</span>` : nothing}
+    ${age !== 'just now' ? html`<span>Checked ${age}</span>` : nothing}
+  </p>`;
+}
+
 /**
  * A card, at the clock `now` (epoch milliseconds). `data-chip` colours it by
  * its state (components/tokens.ts, stateStyles); `data-lit` marks a card in
@@ -61,7 +88,7 @@ function nameId(key: string): string {
 export function cardView(card: Card, now: number, search = ''): TemplateResult {
   const reason = reasonText(card);
   const context = contextView(card.context);
-  const review = reviewView(card.review);
+
   const facts = [
     card.since !== null ? ageText(card.since, now) : null,
     card.turn !== null ? `turn ${card.turn}` : null,
@@ -113,27 +140,7 @@ export function cardView(card: Card, now: number, search = ''): TemplateResult {
           </div>`
         : nothing}
       ${facts.length ? html`<p class="facts">${facts.map((f) => html`<span>${f}</span>`)}</p>` : nothing}
-      ${review
-        ? html`<p class="review">
-            ${review.pr
-              ? html`<span
-                  >${review.pr.text} ${review.pr.draft ? 'draft' : 'open'}${review.pr.checks
-                    ? html` <span class="check-${review.pr.checks}" title=${CHECKS_TEXT[review.pr.checks]}
-                          >${CHECK_MARK[review.pr.checks]}</span
-                        ><span class="vh">${CHECKS_TEXT[review.pr.checks]}</span>`
-                    : nothing}</span
-                >`
-              : nothing}
-            ${review.size
-              ? html`<span
-                  ><span class="added">+${card.review!.added}</span>
-                  <span class="removed">−${card.review!.removed}</span></span
-                >`
-              : nothing}
-            ${review.dirty ? html`<span title="uncommitted changes">● uncommitted</span>` : nothing}
-            ${review.aheadBehind ? html`<span>${review.aheadBehind}</span>` : nothing}
-          </p>`
-        : nothing}
+      ${reviewLine(card, now)}
       ${card.notes.length ? html`<ul class="notes">${card.notes.map((n) => html`<li>${n}</li>`)}</ul>` : nothing}
       ${card.origin === 'outside' ? html`<p class="outside-line">${OUTSIDE_LINE}</p>` : nothing}
     </article>

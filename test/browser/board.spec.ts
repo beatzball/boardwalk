@@ -201,3 +201,39 @@ test('planted control, must fail the check: the columns are hidden', async ({ pa
   expect(failure, 'the check passed with the columns hidden').not.toBeNull();
   expect(failure?.message).toMatch(/toBeVisible/);
 });
+
+test('Done shows Landing, Ready for review and Done with their own cards', async ({ page, board }) => {
+  const stream = await openBoard(page, board.url);
+  const review = { added: 12, removed: 4, dirty: false, ahead: 2, behind: 0, pr: null, at: Math.floor(Date.now() / 1000) };
+  const done = { column: 'done', chip: 'done', project: 'example' } as const;
+  const cards = [
+    card({ ...done, group: 'landing', name: 'search', branch: 'search', review: {
+      ...review, pr: { number: 24, draft: false, checks: 'pass' },
+    } }),
+    card({ ...done, group: 'review', name: 'filters', branch: 'filters', review: { ...review, dirty: true } }),
+    card({ ...done, group: 'done', name: 'docs', branch: 'main' }),
+  ];
+  stream.send(hello(await modelOf(page), cards));
+  const region = column(page, 'Done');
+  const inGroup = (label: string, name: string) => region.getByRole('group', { name: label, exact: true })
+    .getByRole('article', { name, exact: true });
+  for (const [label, name] of [['Landing', 'search'], ['Ready for review', 'filters'], ['Done', 'docs']]) {
+    const heading = region.getByRole('heading', { name: label, level: 3, exact: true });
+    await heading.scrollIntoViewIfNeeded();
+    await expectShown(heading);
+    const agent = inGroup(label, name);
+    await agent.scrollIntoViewIfNeeded();
+    await expectShown(agent);
+  }
+  await expect(expectShown(inGroup('Landing', 'filters'), { timeout: 350 })).rejects.toThrow();
+  await expect(inGroup('Landing', 'search')).toContainText('#24 open');
+  await expect(inGroup('Ready for review', 'filters')).toContainText('uncommitted');
+  if (process.env.REVIEW_SCREENS) {
+    for (const [width, height, colorScheme] of [[1440, 900, 'dark'], [1440, 900, 'light'], [390, 844, 'dark']] as const) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      await region.evaluate(el => el.scrollIntoView({ block: 'start' }));
+      await page.screenshot({ path: `${process.env.REVIEW_SCREENS}/${width}-${colorScheme}.png` });
+    }
+  }
+});
