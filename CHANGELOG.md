@@ -13,6 +13,9 @@ so here.
   card or mark all read, filter by Unread or Needs you, and press N to
   jump to the next visible agent that needs you (#57).
 
+- Card detail can render a Markdown reply containing two consecutive low
+  surrogates without interrupting the server (#136).
+
 - The fleet map uses a shorter search hint so it fits in the search box
   on desktop and phone (#121).
 
