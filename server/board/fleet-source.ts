@@ -667,11 +667,14 @@ export class FleetSource implements CardSource {
       const dir = facts && rawDir(facts);
       if (!facts || !dir?.startsWith('/') || card.group === 'ended') continue;
       paths.set(card.key, dir);
-      const end = this.endOf(card);
+      // Read marks also change on permission dialogs. Review follows the
+      // actual terminal badge, whether it came from status or the event log.
+      const { state, since, turn } = facts;
+      const terminal = state === 'done' || state === 'asking' || state === 'error' || state === 'idle';
+      const end = terminal ? JSON.stringify([state, since, turn]) : '';
       const previous = this.turns.get(card.key);
       this.turns.set(card.key, end);
-      const finished = previous !== undefined && previous !== end && end !== 'null' &&
-        (facts.state === 'done' || facts.state === 'error' || facts.state === 'idle' || facts.state === 'blocked');
+      const finished = terminal && previous !== undefined && previous !== end;
       if (finished || card.column === 'done' ||
           [...this.readers.keys()].some(session => this.forViewer(card, session)?.column === 'done')) {
         wanted.set(dir, finished || !!wanted.get(dir));
@@ -683,11 +686,11 @@ export class FleetSource implements CardSource {
     return cards.map(card => this.reviews.apply(card, paths.get(card.key) ?? ''));
   }
 
-  async reviewDetail(key: string): Promise<void> {
+  reviewDetail(key: string): void {
     const card = this.store.get(key);
     const facts = card && this.model.factsFor(card);
     const dir = facts ? rawDir(facts) : this.model.outsideSessions().find(o => 's:' + o.sessionId === key)?.cwd;
-    if (dir?.startsWith('/')) await this.reviews.detail(dir);
+    if (dir?.startsWith('/')) this.reviews.read(dir);
   }
 
   private warnings(): Warning[] {

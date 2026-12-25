@@ -26,7 +26,7 @@ import { LitElement, css, html, isServer, nothing, type PropertyValues } from 'l
 import { customElement, property } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import type { Warning } from '../board/card.js';
+import type { Card, Warning } from '../board/card.js';
 import type { CardDetail, DetailMessage, OtherRead } from '../board/detail.js';
 import {
   CHIP_LABEL,
@@ -384,6 +384,7 @@ export class BwDetail extends LitElement {
   static styles = [visuallyHidden, stateStyles, noticeStyles, badgeStyles, detailStyles];
 
   @property({ attribute: false }) detail: CardDetail | null = null;
+  @property({ attribute: false }) reviewCard?: Card;
   @property({ attribute: false }) state: LiveState = 'fresh';
   /** When the view was last known current, epoch milliseconds. */
   @property({ type: Number }) asOf = 0;
@@ -451,7 +452,8 @@ export class BwDetail extends LitElement {
   render() {
     const d = this.detail;
     if (!d) return nothing;
-    const card = d.card;
+    const live = this.reviewCard;
+    const card = live && d.card ? { ...d.card, branch: live.branch, review: live.review } : d.card;
     const warnings = [...this.boardWarnings, ...d.warnings];
     const reason = card ? reasonText(card) : null;
     const status = STATUS_LINE[d.status];

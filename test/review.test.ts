@@ -50,6 +50,12 @@ it('reads clean and modified files, no default, detached HEAD and lost directori
   await expect(reader.checkout(dir)).rejects.toThrow();
 });
 
+it('counts a staged move as a change with no lines rewritten', async () => {
+  init();
+  git('mv', 'one', 'renamed');
+  await expect(reader.checkout(dir)).resolves.toMatchObject({ dirty: true, added: 0, removed: 0 });
+});
+
 it('shares the default across worktrees and counts against origin, including behind', async () => {
   init();
   const other = join(root, 'other');
@@ -106,7 +112,9 @@ it('reads only the stand-in, matches drafts and open checks, and fails closed', 
   const rows = [['SUCCESS', 'SKIPPED', 'NEUTRAL'], ['PENDING', 'FAILURE'], ['QUEUED'], []]
     .map((statuses, i) => ({ number: i + 1, isDraft: i === 0, headRefName: 'b' + i,
       statusCheckRollup: statuses.map(conclusion => ({ conclusion })) }));
-  fake("echo '" + JSON.stringify(rows) + "'");
+  const fork = { ...rows[0], number: 42, isCrossRepository: true };
+  const sameRepo = rows.map(row => ({ ...row, isCrossRepository: false }));
+  fake("echo '" + JSON.stringify([...sameRepo, fork, { ...fork, headRefName: 'main' }]) + "'");
   const result = await read();
   if (!(result instanceof Map)) throw new Error('Expected pulls');
   expect([...result.values()].map(pr => pr.checks)).toEqual(['pass', 'fail', 'pending', null]);
@@ -176,7 +184,7 @@ it('refreshes pulls at a turn end after one minute and keeps the last good check
     .mockResolvedValueOnce({ code: 'gh-missing', text: 'Install gh.' });
   const reviews = new Reviews(Date.now, () => {}, reader, list);
   const c = card({ column: 'done', group: 'done' });
-  await reviews.detail(dir);
+  await reviews.read(dir).pending;
   const previous = reviews.apply(c, dir).review;
   await reviews.read(dir, true).pending;
   expect(list).toHaveBeenCalledTimes(1);

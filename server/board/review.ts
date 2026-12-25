@@ -67,7 +67,7 @@ export class GitReader {
     const branch = head && head !== '(detached)' ? head : null;
     const unborn = status.includes('# branch.oid (initial)');
     const stat = await this.read(dir, [...overrides, 'diff', '--shortstat', '--no-ext-diff',
-      '--no-textconv', '--no-renames', '--ignore-submodules=all', ...(unborn ? ['--cached'] : ['HEAD']), '--']);
+      '--no-textconv', '--find-renames', '--ignore-submodules=all', ...(unborn ? ['--cached'] : ['HEAD']), '--']);
     let ahead = null;
     let behind = null;
     if (ref && !unborn) {
@@ -94,7 +94,7 @@ function checks(rows: Array<{ conclusion?: string; state?: string }>): CardPullR
 
 export async function pulls(repo: string, env = process.env, timeoutMs = 15_000): Promise<Pulls | Warning | null> {
   const result = await runChild('gh', ['pr', 'list', '--repo', 'github.com/' + repo, '--state', 'open',
-    '--json', 'number,headRefName,isDraft,statusCheckRollup', '--limit', '100'], {
+    '--json', 'number,headRefName,isCrossRepository,isDraft,statusCheckRollup', '--limit', '100'], {
     env: { ...env, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_HOST: 'github.com', GH_PAGER: 'cat' },
     timeoutMs,
   });
@@ -110,6 +110,8 @@ export async function pulls(repo: string, env = process.env, timeoutMs = 15_000)
     for (const row of rows) {
       if (!Number.isSafeInteger(row.number) || typeof row.headRefName !== 'string' ||
           typeof row.isDraft !== 'boolean' || !Array.isArray(row.statusCheckRollup ?? [])) return null;
+      // The branch belongs to the origin only for a same-repository pull.
+      if (row.isCrossRepository !== false) continue;
       out.set(row.headRefName, { number: row.number, draft: row.isDraft, checks: checks(row.statusCheckRollup ?? []) });
     }
     return out;
@@ -222,12 +224,6 @@ export class Reviews {
     }
     if (entry.tried + MINUTE > now) this.schedule(entry.tried + MINUTE);
     return entry;
-  }
-
-  async detail(dir: string) {
-    const entry = this.read(dir);
-    await entry.pending;
-    if (entry.last?.github) await this.repos.get(entry.last.github)?.pending;
   }
 
   private refreshPulls(name: string, ended: boolean) {

@@ -69,8 +69,8 @@ export interface CardSource {
   snapshot(viewer: Viewer): BoardSnapshot;
   /** Every change from now on, as this viewer sees it. Returns the way to stop. */
   subscribe(viewer: Viewer, listener: (change: BoardChange) => void): () => void;
-  /** Refresh the checkout before rendering a detail page. */
-  reviewDetail?(key: string): Promise<void>;
+  /** Start a review read. The feed delivers its result. */
+  reviewDetail?(key: string): void;
   /** Where a card's conversation is, by its key; `null` for a key the board does not know. */
   target(key: string): CardTarget | null;
 }

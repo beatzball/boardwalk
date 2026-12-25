@@ -331,7 +331,7 @@ merge button.
 | size of the change | `git --no-optional-locks diff --shortstat HEAD` | `+42 −18`, or nothing when there is no change |
 | uncommitted changes | `git --no-optional-locks status --porcelain=v2 --untracked-files=no` | a dot when the tree has changes |
 | ahead and behind | `git --no-optional-locks rev-list --left-right --count <default branch>...HEAD`. Measured against the default branch, not the upstream, so a pushed branch with no pull request still reads ahead | `↑3` or `↑3 ↓1` |
-| pull request | `gh pr list --state open --json number,headRefName,isDraft,statusCheckRollup --limit 100`, once per repository, matched by branch | `#12`, and draft or open |
+| pull request | `gh pr list --state open --json number,headRefName,isCrossRepository,isDraft,statusCheckRollup --limit 100`, once per repository, matched by branch only for same-repository pull requests | `#12`, and draft or open |
 | checks | from `statusCheckRollup`: every check passed, skipped or neutral is **pass**; any failure, error, cancel or time-out is **fail**; anything else is **pending** | a tick, a cross or a dot |
 
 Rules:
@@ -341,6 +341,9 @@ Rules:
 - No `gh` call for a directory that is not a git repository, or whose
   `origin` is not on GitHub. When `gh` is missing or not signed in, the board
   shows one warning and no pull request state. It never asks for a login.
+- A pull request from a fork never matches a branch in the base repository.
+  When `origin` is the fork, its pull request targeting the upstream repository
+  may be absent. The board lists open pull requests against `origin` only.
 - A failed or timed-out call leaves the last good value, with its age.
 
 ## 7. Columns (D2, D3)
