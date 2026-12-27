@@ -45,6 +45,8 @@ import { LINK_TTL_MS, SESSION_IDLE_MS, type AuditRow, type Store } from './store
 
 /** The session cookie's name. */
 export const SESSION_COOKIE = 'boardwalk_session';
+// Cookies cross ports on the same host, but these stores have separate sessions.
+export const DEV_SESSION_COOKIE = 'boardwalk_dev_session';
 
 /** The path that trades a one-time link token for a session cookie. */
 export const LINK_PATH = '/__boardwalk/session';
@@ -157,6 +159,7 @@ export interface GateOptions {
   checksOff?: boolean;
   /** Set at startup. A read-only restart cannot grant a pending write link. */
   writes?: boolean;
+  dev?: boolean;
   now?: () => number;
 }
 
@@ -167,6 +170,9 @@ export function sessionOf(event: H3Event): string | undefined {
 
 export function createGate(store: Store, options: GateOptions = {}): EventHandler {
   const now = options.now ?? Date.now;
+  const cookieName = options.dev ? DEV_SESSION_COOKIE : SESSION_COOKIE;
+  const sessionCookie = (value: string) =>
+    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SESSION_IDLE_MS / 1000)}`;
 
   return defineEventHandler((event) => {
     const req = event.node.req;
@@ -222,10 +228,7 @@ export function createGate(store: Store, options: GateOptions = {}): EventHandle
         if (!redeemed.ok) return refuse(403, redeemed.reason, LINK_REFUSED_PAGE);
         const session = store.createSession(now(), options.writes ? redeemed.access : 'read');
         store.audit({ verdict: 'session', reason: 'link-redeemed', ...facts, sessionId: session.id }, now());
-        res.setHeader(
-          'set-cookie',
-          `${SESSION_COOKIE}=${session.cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SESSION_IDLE_MS / 1000)}`,
-        );
+        res.setHeader('set-cookie', sessionCookie(session.cookie));
         // 303 so the browser's next request is a plain GET of the board, and
         // the token leaves the address bar.
         res.setHeader('location', session.key ? `/#write=${session.key}` : '/#read');
@@ -233,8 +236,9 @@ export function createGate(store: Store, options: GateOptions = {}): EventHandle
       }
 
       if (!options.checksOff) {
-        const session = store.findSession(cookieValues(firstHeader(req.headers, 'cookie'), SESSION_COOKIE), now());
+        const session = store.findSession(cookieValues(firstHeader(req.headers, 'cookie'), cookieName), now());
         if (!session.ok) return refuse(401, session.reason, NO_SESSION_PAGE);
+        if (session.renew) res.setHeader('set-cookie', sessionCookie(session.renew));
         event.context.boardwalkSession = session.id;
       }
       // Passed: the next layer (route rules, static files, the router) runs.

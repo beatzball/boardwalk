@@ -14,6 +14,8 @@ it('distinguishes roost, another tmux, a plain terminal and unknown starts', asy
         return { ...roost.env, TMUX, TMUX_PANE };
       };
       expect(mayWrite(roost.env)).toBe(true);
+      expect(mayWrite({ ...roost.env, ROOST_SOCKET: roost.socket + '-absent' })).toBe(true);
+      expect(mayWrite({ ...roost.env, PATH: roost.dir })).toBe(false);
       expect(mayWrite(await pane(roost))).toBe(false);
       expect(mayWrite(await pane(other))).toBe(true);
       expect(mayWrite({ ...roost.env, TMUX: 'unknown' })).toBe(false);

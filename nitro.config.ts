@@ -33,8 +33,8 @@ function devGate() {
   const writes = mayWrite(process.env, true);
   process.env.BOARDWALK_DEV_ALLOWED = writes ? '1' : '0';
   const store = Store.open(resolve(stateDir(), 'dev'));
-  printLink(store, Number(process.env.PORT) || 3000, writes, process.argv.includes('--new-link'));
-  return createGate(store, { writes });
+  printLink(store, Number(process.env.PORT) || 3000, writes, process.env.BOARDWALK_NEW_LINK === '1');
+  return createGate(store, { writes, dev: true });
 }
 
 export default defineNitroConfig({

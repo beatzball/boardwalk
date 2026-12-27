@@ -63,7 +63,7 @@ export interface AuditRow {
   sessionId?: string;
 }
 
-export type SessionCheck = { ok: true; id: string } | { ok: false; reason: 'no-session' | 'unknown-session' | 'expired-session' };
+export type SessionCheck = { ok: true; id: string; renew?: string } | { ok: false; reason: 'no-session' | 'unknown-session' | 'expired-session' };
 
 export type Access = 'read' | 'write';
 export type LinkCheck = { ok: true; access: Access } | { ok: false; reason: 'link-unknown' | 'link-used' | 'link-expired' };
@@ -256,6 +256,7 @@ export class Store {
       }
       if (now - row.last_seen_at > TOUCH_EVERY_MS) {
         this.db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?').run(now, row.id);
+        return { ok: true, id: row.id, renew: cookie };
       }
       return { ok: true, id: row.id };
     }

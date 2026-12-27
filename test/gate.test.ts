@@ -183,10 +183,12 @@ describe('the gate in front of an app', () => {
   let store: Store;
   let cookie: string;
 
+  let clock: number;
   async function start(checksOff = false) {
+    clock = Date.now();
     store = Store.open(join(tempDir(), 'state'));
     const app = createApp();
-    app.use(createGate(store, { checksOff, writes: true }));
+    app.use(createGate(store, { checksOff, writes: true, now: () => clock }));
     // A handler that sets its own caching, the way a route rule or a static
     // file handler would, and passes headers to writeHead, which beat setHeader.
     app.use(
@@ -218,6 +220,36 @@ describe('the gate in front of an app', () => {
   afterEach(async () => {
     await new Promise<void>((r) => server.close(() => r()));
     store.close();
+  });
+
+  it('downgrades a pending write link on a read-only restart', async () => {
+    const link = store.mintLink(clock, 'write');
+    await new Promise<void>(done => server.close(() => done()));
+    const app = createApp();
+    app.use(createGate(store, { writes: false }));
+    server = createServer(toNodeListener(app));
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+    port = (server.address() as AddressInfo).port;
+    const res = await send(port, { path: `${LINK_PATH}?token=${link.token}` });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/#read');
+    expect(store.writers()).toEqual([]);
+  });
+
+  it('renews the cookie on day 29 and accepts it on day 31, but expires an idle browser', async () => {
+    const day = 86_400_000;
+    const idle = store.createSession(clock);
+    const visit = () => send(port, { headers: { cookie } });
+    expect((await visit()).headers['set-cookie']).toBeUndefined();
+    clock += 29 * day;
+    const renewal = await visit();
+    expect(renewal.status).toBe(200);
+    expect(String(renewal.headers['set-cookie'])).toContain(cookie + ';');
+    expect(String(renewal.headers['set-cookie'])).toContain('Max-Age=2592000');
+    expect((await visit()).headers['set-cookie']).toBeUndefined();
+    clock += 2 * day;
+    expect((await visit()).status).toBe(200);
+    expect((await send(port, { headers: { cookie: `${SESSION_COOKIE}=${idle.cookie}` } })).status).toBe(401);
   });
 
   it('lets a request with the session through', async () => {

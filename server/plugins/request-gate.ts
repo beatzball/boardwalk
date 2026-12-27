@@ -24,7 +24,7 @@ import { mayWrite } from '../gate/write.js';
 import type { NitroApp } from 'nitropack/types';
 import { defineEventHandler } from 'h3';
 import { cookieValues } from '../gate/policy.js';
-import { createGate, printLink, SESSION_COOKIE } from '../gate/gate.js';
+import { createGate, printLink, DEV_SESSION_COOKIE } from '../gate/gate.js';
 import { stateDir, Store } from '../gate/store.js';
 
 /**
@@ -51,7 +51,7 @@ export default function requestGate(nitroApp: NitroApp) {
     nitroApp.h3App.stack.unshift({
       route: '',
       handler: defineEventHandler(event => {
-        const session = store.findSession(cookieValues(event.node.req.headers.cookie, SESSION_COOKIE));
+        const session = store.findSession(cookieValues(event.node.req.headers.cookie, DEV_SESSION_COOKIE));
         if (session.ok) event.context.boardwalkSession = session.id;
       }),
     });

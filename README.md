@@ -82,6 +82,9 @@ it only reads, even for browsers with a previous write key. Existing
 browsers and links from older versions have read access. The board still
 has no reply controls.
 
+Do not start the board through ssh or a nested terminal inside a roost pane,
+because the board cannot see the outer pane there.
+
 A write link gives that browser a session cookie and a second secret, the
 write key. The browser saves the key in local storage for this address and
 port. A cookie alone lets another local service read the board. It takes
@@ -91,6 +94,8 @@ it and restart with `--new-link` to sign in again.
 Development uses a separate store under `dev/` in the state directory and
 defaults to read only. For a write link, run `BOARDWALK_DEV_WRITES=1 npm run dev`
 outside roost with the three variables above set. Use a separate port too.
+To force a fresh development write link at startup, run
+`BOARDWALK_DEV_WRITES=1 BOARDWALK_NEW_LINK=1 npm run dev`.
 
 A program running as your user can change the store or run roost itself
 with `--force`. If another program takes the board's port after you stop

@@ -23,6 +23,7 @@
  *
  * Needs `npm run build` first for the built server; `npm test` does that.
  */
+import { Store } from '../server/gate/store.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo } from 'node:net';
@@ -98,7 +99,7 @@ const children: ChildProcess[] = [];
  * Start `npm run <script>` on <port> in its own process group, so the whole
  * tree (npm, litro, nitro, the dev worker) can be stopped at once.
  */
-function startScript(script: 'dev' | 'preview', port: number): { child: ChildProcess; output: () => string } {
+function startScript(script: 'dev' | 'preview', port: number, state = throwawayState(), force = false): { child: ChildProcess; output: () => string } {
   let output = '';
   // `dev` is litro's CLI, which takes --port. `preview` is nitro's own entry,
   // which takes no flags and reads PORT.
@@ -114,7 +115,9 @@ function startScript(script: 'dev' | 'preview', port: number): { child: ChildPro
       HOST: undefined,
       NITRO_HOST: undefined,
       NITRO_PORT: undefined,
-      ROOST_EXT_STATE: throwawayState(),
+      ROOST_EXT_STATE: state,
+      BOARDWALK_NEW_LINK: force ? '1' : undefined,
+      BOARDWALK_DEV_WRITES: undefined,
     },
   });
   child.stdout?.on('data', (d) => (output += d));
@@ -272,4 +275,13 @@ describe.each([
 
     expect(await tryConnect(lan, port)).toBe('ECONNREFUSED');
   });
+});
+
+it('forces a fresh dev link even with a live browser', async () => {
+  const state = throwawayState();
+  const store = Store.open(join(state, 'dev'));
+  store.createSession();
+  store.close();
+  const started = startScript('dev', await freePort(), state, true);
+  await expect.poll(() => LINK.test(started.output()), { timeout: 30_000 }).toBe(true);
 });

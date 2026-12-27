@@ -267,6 +267,29 @@ describe('roost board, installed with roost ext install', () => {
     expect(v.stdout).toMatch(/\bok\b/);
   }, 300_000);
 
+  it('checks the actual controlling pane when both tmux variables are stripped', async () => {
+    const other = await startRoostServer();
+    try {
+      const start = async (host: RoostServer) => {
+        const log = path.join(host.dir, 'start.log');
+        const result = await host.tmux([
+          'new-window', '-d', 'env', '-u', 'TMUX', '-u', 'TMUX_PANE',
+          'ROOST_SOCKET_FLAG=-S', `ROOST_SOCKET=${server.socket}`, `ROOST_HOME=${server.roostHome}`,
+          `ROOST_EXT_STATE=${host.dir}/start`, 'NITRO_HOST=127.0.0.1', `NITRO_PORT=${await freePort()}`,
+          '/bin/sh', '-c', 'exec "$1" "$2" > "$3" 2>&1', 'board', process.execPath,
+          path.join(extState, 'server/server/index.mjs'), log,
+        ]);
+        expect(result.code, result.stderr).toBe(0);
+        return waitFor(() => readFileSync(log, 'utf8').match(/one-time (read|write) link/)?.[1],
+          { what: 'a board started through env -u to print its mode' });
+      };
+      expect(await start(other)).toBe('write');
+      expect(await start(server)).toBe('read');
+    } finally {
+      await other.stop();
+    }
+  });
+
   it('serves the page, refuses a second run, and says where the first one is', async ({ onTestFinished }) => {
     const board = startBoard({ BOARDWALK_PORT: String(port) });
     onTestFinished(async () => {
