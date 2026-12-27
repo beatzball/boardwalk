@@ -114,7 +114,7 @@ describe('the store', () => {
     const store = Store.open(join(tempDir(), 'state'));
     const t0 = 1_000_000;
     const a = store.mintLink(t0);
-    expect(store.redeemLink(a.token, t0 + 1)).toEqual({ ok: true });
+    expect(store.redeemLink(a.token, t0 + 1)).toEqual({ ok: true, access: 'read' });
     expect(store.redeemLink(a.token, t0 + 2)).toEqual({ ok: false, reason: 'link-used' });
 
     const b = store.mintLink(t0);
@@ -135,17 +135,18 @@ describe('the store', () => {
     store.close();
   });
 
-  it('keeps no cookie value and no link token on disk', () => {
+  it('keeps no cookie, link token or write key in plain text on disk', () => {
     const dir = join(tempDir(), 'state');
     const store = Store.open(dir);
     const link = store.mintLink();
     store.redeemLink(link.token);
-    const session = store.createSession();
+    const session = store.createSession(Date.now(), 'write');
     store.audit({ verdict: 'session', reason: 'link-redeemed', sessionId: session.id });
     store.close();
     const bytes = readFileSync(join(dir, 'board.db')).toString('latin1');
     expect(bytes).not.toContain(link.token);
     expect(bytes).not.toContain(session.cookie);
+    expect(bytes).not.toContain(session.key!);
     expect(bytes).toContain(session.id);
   });
 });
@@ -182,10 +183,12 @@ describe('the gate in front of an app', () => {
   let store: Store;
   let cookie: string;
 
+  let clock: number;
   async function start(checksOff = false) {
+    clock = Date.now();
     store = Store.open(join(tempDir(), 'state'));
     const app = createApp();
-    app.use(createGate(store, { checksOff }));
+    app.use(createGate(store, { checksOff, writes: true, now: () => clock }));
     // A handler that sets its own caching, the way a route rule or a static
     // file handler would, and passes headers to writeHead, which beat setHeader.
     app.use(
@@ -204,7 +207,7 @@ describe('the gate in front of an app', () => {
     const link = store.mintLink();
     const res = await send(port, { path: `${LINK_PATH}?token=${link.token}` });
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/');
+    expect(res.headers.location).toBe('/#read');
     const setCookie = String(res.headers['set-cookie']);
     expect(setCookie).toMatch(new RegExp(`^${SESSION_COOKIE}=[A-Za-z0-9_-]{43};`));
     expect(setCookie).toContain('HttpOnly');
@@ -217,6 +220,36 @@ describe('the gate in front of an app', () => {
   afterEach(async () => {
     await new Promise<void>((r) => server.close(() => r()));
     store.close();
+  });
+
+  it('downgrades a pending write link on a read-only restart', async () => {
+    const link = store.mintLink(clock, 'write');
+    await new Promise<void>(done => server.close(() => done()));
+    const app = createApp();
+    app.use(createGate(store, { writes: false }));
+    server = createServer(toNodeListener(app));
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+    port = (server.address() as AddressInfo).port;
+    const res = await send(port, { path: `${LINK_PATH}?token=${link.token}` });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/#read');
+    expect(store.writers()).toEqual([]);
+  });
+
+  it('renews the cookie on day 29 and accepts it on day 31, but expires an idle browser', async () => {
+    const day = 86_400_000;
+    const idle = store.createSession(clock);
+    const visit = () => send(port, { headers: { cookie } });
+    expect((await visit()).headers['set-cookie']).toBeUndefined();
+    clock += 29 * day;
+    const renewal = await visit();
+    expect(renewal.status).toBe(200);
+    expect(String(renewal.headers['set-cookie'])).toContain(cookie + ';');
+    expect(String(renewal.headers['set-cookie'])).toContain('Max-Age=2592000');
+    expect((await visit()).headers['set-cookie']).toBeUndefined();
+    clock += 2 * day;
+    expect((await visit()).status).toBe(200);
+    expect((await send(port, { headers: { cookie: `${SESSION_COOKIE}=${idle.cookie}` } })).status).toBe(401);
   });
 
   it('lets a request with the session through', async () => {
@@ -248,6 +281,24 @@ describe('the gate in front of an app', () => {
     expect((await post({ origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-site', cookie })).status).toBe(403);
     expect((await post({ origin: `http://127.0.0.1:${port}` })).status).toBe(401);
     expect((await post({ origin: `http://127.0.0.1:${port}`, 'sec-fetch-site': 'same-origin', cookie })).status).toBe(200);
+  });
+
+  it('keeps a write link through previews and sends its key only in the fragment', async () => {
+    const path = `${LINK_PATH}?token=${store.mintLink(Date.now(), 'write').token}`;
+    const previews: Record<string, string>[] = [
+      { purpose: 'prefetch' },
+      { 'sec-purpose': 'prefetch;prerender' },
+      { 'sec-fetch-dest': 'image' },
+      { 'user-agent': 'LinkPreview' },
+    ];
+    for (const headers of previews) {
+      expect((await send(port, { path, headers })).status).toBe(403);
+    }
+    const res = await send(port, { path });
+    expect(res.headers.location).toMatch(/^\/#write=[A-Za-z0-9_-]{43}$/);
+    const key = String(res.headers.location).split('=')[1];
+    expect(res.body + res.headers['set-cookie'] + JSON.stringify(store.auditRows())).not.toContain(key);
+    expect((await send(port, { path })).status).toBe(403);
   });
 
   it('does not use a link up on HEAD, and uses it once on GET', async () => {

@@ -38,7 +38,7 @@ export const pageData = definePageData(async (event) => {
     // Written again from the filter, not copied from the request.
     search: at === -1 ? '' : filterQuery(event.path.slice(at)),
     seoTitle: 'boardwalk',
-    seoHead: PAGE_HEAD,
+    seoHead: PAGE_HEAD + '<script src="/write-key.js"></script>',
   };
 });
 

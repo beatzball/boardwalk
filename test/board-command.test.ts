@@ -133,10 +133,16 @@ describe('bin/roost-board', () => {
     expect(r.code, r.stdout).toBe(3);
   });
 
+  it('accepts --new-link only on start', () => {
+    for (const args of [['status', '--new-link'], ['setup', '--new-link'], ['--new-link', 'status']]) {
+      expect(board(args).code).toBe(2);
+    }
+  });
+
   it('answers an unknown word with its usage', () => {
     const r = board(['stop']);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain('usage: roost board [status|setup]');
+    expect(r.stderr).toContain('usage: roost board [--new-link|status|setup]');
     expect(board(['status', 'extra']).code).toBe(2);
   });
 });

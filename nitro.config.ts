@@ -5,6 +5,7 @@ import { ssrPreset, ssgPreset } from '@beatzball/litro/config';
 import pagesPlugin from '@beatzball/litro/plugins';
 import ssgPlugin from '@beatzball/litro/plugins/ssg';
 import actionsPlugin from '@beatzball/litro/plugins/actions';
+import { mayWrite } from './server/gate/write.js';
 import { createGate, printLink } from './server/gate/gate.js';
 import { stateDir, Store } from './server/gate/store.js';
 
@@ -13,11 +14,9 @@ import { stateDir, Store } from './server/gate/store.js';
 //   LITRO_MODE=static  litro generate  (SSG — static HTML for CDN)
 const mode = process.env.LITRO_MODE ?? 'server';
 
-// The gate matrix's control (scripts/gate-matrix-test) builds the server once
-// more with the gate's checks compiled out, to prove the matrix fails without
-// them. That build goes to its own directory, never to dist/server/, so it
-// cannot be started by mistake as the board. server/plugins/request-gate.ts
-// reads the flag.
+// The matrix builds a stand-in action twice, once with the gate checks
+// compiled out. Keep both builds out of dist/server/ so neither ships.
+const matrix = process.env.BOARDWALK_BUILD_MATRIX === '1';
 const gateOff = process.env.BOARDWALK_BUILD_GATE_OFF === '1';
 
 /**
@@ -30,14 +29,19 @@ const gateOff = process.env.BOARDWALK_BUILD_GATE_OFF === '1';
  * opens no store and prints no link.
  */
 function devGate() {
-  const store = Store.open(stateDir());
-  printLink(store, Number(process.env.PORT) || 3000);
-  return createGate(store);
+  // Dev pages can change on disk. Never share installed sessions with them.
+  const writes = mayWrite(process.env, true);
+  process.env.BOARDWALK_DEV_ALLOWED = writes ? '1' : '0';
+  const store = Store.open(resolve(stateDir(), 'dev'));
+  printLink(store, Number(process.env.PORT) || 3000, writes, process.env.BOARDWALK_NEW_LINK === '1');
+  return createGate(store, { writes, dev: true });
 }
 
 export default defineNitroConfig({
   ...(mode === 'static' ? ssgPreset() : ssrPreset()),
-  ...(gateOff ? { output: { dir: 'dist/gate-off' } } : {}),
+  ...(matrix || gateOff ? {
+    output: { dir: gateOff ? 'dist/gate-off' : 'dist/gate-matrix' },
+  } : {}),
 
   replace: { __BOARDWALK_GATE_OFF__: JSON.stringify(gateOff) },
 
@@ -74,6 +78,7 @@ export default defineNitroConfig({
   // First in the dev server, ahead of its static files and its worker.
   devHandlers: process.env.LITRO_DEV === 'true' ? [{ route: '/', handler: devGate() }] : [],
   handlers: [
+    ...(matrix ? [{ route: '/__matrix/write', handler: resolve('test/lib/matrix-write.ts') }] : []),
     {
       middleware: true,
       handler: resolve('./server/middleware/vite-dev.ts'),

@@ -58,7 +58,7 @@ export async function startBoard(
   const port = await freePort();
   // The built server, as `npm run preview` starts it: nitro's entry with
   // NITRO_HOST set. `npm run test:browser` builds first.
-  const child = spawn(process.execPath, ['dist/server/server/index.mjs'], {
+  const child = spawn(process.execPath, ['dist/server/server/index.mjs', '--new-link'], {
     cwd,
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],

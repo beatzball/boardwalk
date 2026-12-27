@@ -45,6 +45,8 @@ import { LINK_TTL_MS, SESSION_IDLE_MS, type AuditRow, type Store } from './store
 
 /** The session cookie's name. */
 export const SESSION_COOKIE = 'boardwalk_session';
+// Cookies cross ports on the same host, but these stores have separate sessions.
+export const DEV_SESSION_COOKIE = 'boardwalk_dev_session';
 
 /** The path that trades a one-time link token for a session cookie. */
 export const LINK_PATH = '/__boardwalk/session';
@@ -93,7 +95,7 @@ export const NO_SESSION_PAGE =
   `${PAGE_HEAD}<title>boardwalk: no session</title></head>\n<body><main>` +
   '<h1>This browser has no board session</h1>' +
   '<p>Open the one-time link printed in the terminal that started the board. ' +
-  'The link works once, for a short time. Restart the board to print a new one.</p>' +
+  'The link works once, for a short time. Restart the board with --new-link to print a new one.</p>' +
   '</main></body></html>\n';
 
 /** The answer to a link that is unknown, used or expired. */
@@ -101,7 +103,7 @@ export const LINK_REFUSED_PAGE =
   `${PAGE_HEAD}<title>boardwalk: link refused</title></head>\n<body><main>` +
   '<h1>This link does not open the board</h1>' +
   '<p>It was used already, it expired, or it is not one the board printed. ' +
-  'Restart the board to print a new link.</p>' +
+  'Restart the board with --new-link to print a new link.</p>' +
   '</main></body></html>\n';
 
 /**
@@ -155,6 +157,9 @@ export interface GateOptions {
    * no way to set it; see server/plugins/request-gate.ts.
    */
   checksOff?: boolean;
+  /** Set at startup. A read-only restart cannot grant a pending write link. */
+  writes?: boolean;
+  dev?: boolean;
   now?: () => number;
 }
 
@@ -165,6 +170,9 @@ export function sessionOf(event: H3Event): string | undefined {
 
 export function createGate(store: Store, options: GateOptions = {}): EventHandler {
   const now = options.now ?? Date.now;
+  const cookieName = options.dev ? DEV_SESSION_COOKIE : SESSION_COOKIE;
+  const sessionCookie = (value: string) =>
+    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SESSION_IDLE_MS / 1000)}`;
 
   return defineEventHandler((event) => {
     const req = event.node.req;
@@ -209,24 +217,28 @@ export function createGate(store: Store, options: GateOptions = {}): EventHandle
       if (pathname === LINK_PATH) {
         // GET only: a HEAD from a link preview must not use the link up.
         if (method !== 'GET') return refuse(405, 'link-method');
+        const preview = [req.headers.purpose, req.headers['sec-purpose'], req.headers['x-purpose'], req.headers['x-moz']];
+        const dest = req.headers['sec-fetch-dest'];
+        if (preview.some(value => /prefetch|preview|prerender/i.test(String(value))) ||
+            (dest && dest !== 'document') || /bot|preview|unfurl/i.test(req.headers['user-agent'] ?? '')) {
+          return refuse(403, 'link-preview');
+        }
         const token = query.get('token');
         const redeemed = token ? store.redeemLink(token, now()) : ({ ok: false, reason: 'link-unknown' } as const);
         if (!redeemed.ok) return refuse(403, redeemed.reason, LINK_REFUSED_PAGE);
-        const session = store.createSession(now());
+        const session = store.createSession(now(), options.writes ? redeemed.access : 'read');
         store.audit({ verdict: 'session', reason: 'link-redeemed', ...facts, sessionId: session.id }, now());
-        res.setHeader(
-          'set-cookie',
-          `${SESSION_COOKIE}=${session.cookie}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(SESSION_IDLE_MS / 1000)}`,
-        );
+        res.setHeader('set-cookie', sessionCookie(session.cookie));
         // 303 so the browser's next request is a plain GET of the board, and
         // the token leaves the address bar.
-        res.setHeader('location', '/');
+        res.setHeader('location', session.key ? `/#write=${session.key}` : '/#read');
         return answer(303, 'boardwalk: session made\n');
       }
 
       if (!options.checksOff) {
-        const session = store.findSession(cookieValues(firstHeader(req.headers, 'cookie'), SESSION_COOKIE), now());
+        const session = store.findSession(cookieValues(firstHeader(req.headers, 'cookie'), cookieName), now());
         if (!session.ok) return refuse(401, session.reason, NO_SESSION_PAGE);
+        if (session.renew) res.setHeader('set-cookie', sessionCookie(session.renew));
         event.context.boardwalkSession = session.id;
       }
       // Passed: the next layer (route rules, static files, the router) runs.
@@ -245,8 +257,11 @@ export function linkUrl(port: number, token: string): string {
 }
 
 /** Mints a link and prints it where the person who started the board will see it. */
-export function printLink(store: Store, port: number, write: (line: string) => void = console.log): void {
-  const { token } = store.mintLink();
+export function printLink(store: Store, port: number, writes: boolean, force: boolean, write: (line: string) => void = console.log): void {
+  write(writes ? 'boardwalk: writes enabled outside roost.' :
+    'boardwalk: read only. For writes, start the built board outside roost with its server configured.');
+  if (!force && store.hasSession(writes)) return;
+  const { token } = store.mintLink(Date.now(), writes ? 'write' : 'read');
   const minutes = Math.round(LINK_TTL_MS / 60_000);
-  write(`boardwalk: open the board with this one-time link. It works once, for ${minutes} minutes:\n  ${linkUrl(port, token)}`);
+  write(`boardwalk: open the board with this one-time ${writes ? 'write' : 'read'} link. It works once, for ${minutes} minutes:\n  ${linkUrl(port, token)}`);
 }

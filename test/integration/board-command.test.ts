@@ -84,9 +84,9 @@ async function freePort(): Promise<number> {
 }
 
 /** `roost board ...` in the background, as a person runs it in a terminal. */
-function startBoard(extra: NodeJS.ProcessEnv = {}): Started {
+function startBoard(extra: NodeJS.ProcessEnv = {}, args: string[] = []): Started {
   let out = '';
-  const child = spawn(path.join(server.roostHome, 'bin/roost'), ['board'], {
+  const child = spawn(path.join(server.roostHome, 'bin/roost'), ['board', ...args], {
     env: { ...env, ...extra },
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -267,8 +267,34 @@ describe('roost board, installed with roost ext install', () => {
     expect(v.stdout).toMatch(/\bok\b/);
   }, 300_000);
 
-  it('serves the page, refuses a second run, and says where the first one is', async () => {
+  it('checks the actual controlling pane when both tmux variables are stripped', async () => {
+    const other = await startRoostServer();
+    try {
+      const start = async (host: RoostServer) => {
+        const log = path.join(host.dir, 'start.log');
+        const result = await host.tmux([
+          'new-window', '-d', 'env', '-u', 'TMUX', '-u', 'TMUX_PANE',
+          'ROOST_SOCKET_FLAG=-S', `ROOST_SOCKET=${server.socket}`, `ROOST_HOME=${server.roostHome}`,
+          `ROOST_EXT_STATE=${host.dir}/start`, 'NITRO_HOST=127.0.0.1', `NITRO_PORT=${await freePort()}`,
+          '/bin/sh', '-c', 'exec "$1" "$2" > "$3" 2>&1', 'board', process.execPath,
+          path.join(extState, 'server/server/index.mjs'), log,
+        ]);
+        expect(result.code, result.stderr).toBe(0);
+        return waitFor(() => readFileSync(log, 'utf8').match(/one-time (read|write) link/)?.[1],
+          { what: 'a board started through env -u to print its mode' });
+      };
+      expect(await start(other)).toBe('write');
+      expect(await start(server)).toBe('read');
+    } finally {
+      await other.stop();
+    }
+  });
+
+  it('serves the page, refuses a second run, and says where the first one is', async ({ onTestFinished }) => {
     const board = startBoard({ BOARDWALK_PORT: String(port) });
+    onTestFinished(async () => {
+      if (board.child.exitCode === null && board.child.signalCode === null) await stopBoard(board);
+    });
     const page = await openPage(board);
     expect(page.port).toBe(port);
     // The board's own page, not the gate's "no session" answer.
@@ -309,7 +335,14 @@ describe('roost board, installed with roost ext install', () => {
   });
 
   it('starts again on the saved port, over the old pid file', async () => {
-    const board = startBoard();
+    const returning = startBoard();
+    await waitFor(() => {
+      if (returning.child.exitCode !== null) throw new Error(returning.output());
+      return returning.output().includes('writes enabled');
+    }, { what: 'the saved browser' });
+    expect(returning.output()).not.toMatch(LINK);
+    await stopBoard(returning);
+    const board = startBoard({}, ['--new-link']);
     const page = await openPage(board);
     expect(page.port).toBe(port);
     await stopBoard(board);
