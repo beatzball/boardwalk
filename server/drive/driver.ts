@@ -205,10 +205,12 @@ export class Driver {
     const ledger = this.store.ledger;
     let released = false;
     try {
-      if (!canWrite(this.store, this.enabled, session, key)) throw new Error('Write refused');
       // The last published status can still show the pane at rest even
       // after roost has begun a turn. A waiting writer needs a later sample.
       if (previous && !(await this.readFleet())) throw new Error('Fleet read failed');
+      // A browser can be removed during the sample. Pins have no later
+      // process-release check to catch a revoked key.
+      if (!canWrite(this.store, this.enabled, session, key)) throw new Error('Write refused');
       const card = this.check(w, w.id);
       if (w.action === 'pin' || w.action === 'unpin') {
         ledger.pin(w.pane, w.action === 'pin');

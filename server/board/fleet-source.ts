@@ -57,6 +57,7 @@ export const STATUS_DOWN_MS = 5_000;
 export const TICK_MS = 30_000;
 /** After the follow fails for another reason, start again after this long. */
 export const RESTART_AFTER_MS = 30_000;
+const WRITE_READ_LIMIT_MS = 15_000;
 const TRANSCRIPTS_AT_ONCE = 8;
 const REPLIES_AT_ONCE = 4;
 /** A closed pane's conversation stays openable this long, as a died card stays (row 1). */
@@ -129,7 +130,8 @@ export class FleetSource implements CardSource {
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   private statusDue = Number.POSITIVE_INFINITY;
   private statusBusy = false;
-  private readonly writeReads: Array<(ok: boolean) => void> = [];
+  private statusSequence = 0;
+  private readonly writeReads = new Map<(ok: boolean) => void, number>();
   private statusAgain = false;
   private lastStatusAt = Number.NEGATIVE_INFINITY;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
@@ -328,6 +330,7 @@ export class FleetSource implements CardSource {
 
   stop(): void {
     this.mode = 'stopped';
+    for (const done of this.writeReads.keys()) done(false);
     this.reviews.stop();
     this.gen += 1;
     this.stopFollow();
@@ -524,10 +527,19 @@ export class FleetSource implements CardSource {
   }
 
   // A read already under way may have sampled the pane before the write.
-  // Take only the waiters present at the start of a new read.
+  // Keep both active and queued waiters reachable until they settle, even
+  // if the reader or a later transcript read never returns.
   readForWrite(): Promise<boolean> {
     if (this.mode !== 'live' && this.mode !== 'polling') return Promise.resolve(false);
-    const result = new Promise<boolean>(resolve => this.writeReads.push(resolve));
+    const result = new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => {
+        clearTimeout(timer);
+        this.writeReads.delete(done);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), WRITE_READ_LIMIT_MS);
+      this.writeReads.set(done, this.statusSequence + 1);
+    });
     this.clearStatusTimer();
     void this.runStatus();
     return result;
@@ -540,7 +552,7 @@ export class FleetSource implements CardSource {
       return;
     }
     const gen = this.gen;
-    const waiting = this.writeReads.splice(0);
+    const sequence = ++this.statusSequence;
     let updated = false;
     this.statusBusy = true;
     this.lastStatusAt = this.deps.now();
@@ -570,14 +582,16 @@ export class FleetSource implements CardSource {
       this.publish();
     } finally {
       this.statusBusy = false;
-      for (const done of waiting) done(updated && gen === this.gen);
-      if (this.writeReads.length) {
+      for (const [done, needed] of this.writeReads) {
+        if (needed === sequence) done(updated && gen === this.gen);
+      }
+      if (this.writeReads.size) {
         if (gen === this.gen && (this.mode === 'live' || this.mode === 'polling')) {
           this.statusAgain = false;
           void this.runStatus();
           return;
         }
-        for (const done of this.writeReads.splice(0)) done(false);
+        for (const done of this.writeReads.keys()) done(false);
       }
       if (gen === this.gen) {
         if (this.statusAgain) {

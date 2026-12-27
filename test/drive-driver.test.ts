@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, afterAll, afterEach, expect, it } from 'vitest';
+import { beforeEach, afterAll, afterEach, expect, it, vi } from 'vitest';
 import { paneCard } from '../server/board/build.js';
 import { allowed } from '../server/drive/rules.js';
 import { facts } from './lib/fleet-facts.js';
@@ -295,13 +295,18 @@ it('keeps pins on disk and removes failed text on dismissal without freeing the 
   }
 });
 
-it.each(['working', 'failed', 'in flight'])(
+it.each(['working', 'failed', 'in flight', 'expired', 'stopped', 'revoked'])(
   'waits for a read begun after the first turn, then refuses on %s',
   async (outcome) => {
     const { FleetSource } = await import('../server/board/fleet-source.js');
     const { recordedPane, snapshot } = await import('./lib/fleet-facts.js');
-    const p = recordedPane('%1', { roostId: pane, sessionId: 'agent', state: 'idle', shell: false });
-    const idle = snapshot([p], { startedAt: Date.now(), panesAt: Date.now() });
+    const request = { ...write, pane: 'p-wait', text: 'typed' };
+    const p = recordedPane('%1', { roostId: request.pane, sessionId: 'agent', state: 'idle', shell: false });
+    const panes = [p];
+    if (outcome === 'expired') {
+      for (let n = 2; n <= 5; n++) panes.push({ ...p, id: '%' + n, roostId: 'p-slot-' + n });
+    }
+    const idle = snapshot(panes, { startedAt: Date.now(), panesAt: Date.now() });
     let release!: (answer: typeof idle) => void;
     const held = new Promise<typeof idle>((resolve) => {
       release = resolve;
@@ -341,16 +346,30 @@ it.each(['working', 'failed', 'in flight'])(
     fleet.start();
     try {
       await fleet.ready();
+      const open = join(dir, 'slot-open');
       writeFileSync(
         join(dir, 'bin/roost'),
         `#!/bin/sh
-echo typed >> "${log}"
+for arg do last=$arg; done
+echo "$last" >> "${log}"
+if [ "$last" = busy ]; then
+  while [ ! -f "${open}" ]; do sleep 0.03; done
+fi
 echo '{"started":true,"turn":10}'
 `,
       );
+      if (outcome === 'expired') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const visitor = outcome === 'revoked' ? store.createSession(Date.now(), 'write') : null;
       const before = outcome === 'in flight' ? fleet.readForWrite() : undefined;
-      const one = runner.write(id, key, { ...write, id: 'one-' + outcome });
-      const two = runner.write(id, key, { ...write, id: 'two-' + outcome });
+      const one = runner.write(id, key, { ...request, id: 'one-' + outcome });
+      const two = visitor
+        ? runner.write(visitor.id, visitor.key, {
+            action: 'pin',
+            id: 'two-' + outcome,
+            pane: request.pane,
+            session: 'agent',
+          })
+        : runner.write(id, key, { ...request, id: 'two-' + outcome });
       expect((await one).state).toBe('done');
       expect(reads).toBe(2);
       if (before) {
@@ -359,6 +378,48 @@ echo '{"started":true,"turn":10}'
         expect(reads).toBe(3);
       }
       expect(store.ledger.row('two-' + outcome)?.child).toBeNull();
+      if (visitor) {
+        expect(fleet.writeCard(request.pane)?.pinned).toBe(false);
+        store.removeBrowser(visitor.id);
+        release(idle);
+        expect(await two).toMatchObject({ state: 'failed', delivery: 'none' });
+        expect(fleet.writeCard(request.pane)?.pinned).toBe(false);
+        return;
+      }
+      if (outcome === 'stopped') {
+        const next = fleet.readForWrite();
+        fleet.stop();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(store.ledger.row('two-' + outcome)?.state).toBe('failed');
+        expect(await next).toBe(false);
+        expect(await two).toMatchObject({ state: 'failed', delivery: 'none' });
+        return;
+      }
+      if (outcome === 'expired') {
+        // Occupy the other three slots. Only expiry can admit the fifth pane.
+        const submit = (n: number) =>
+          runner.write(id, key, { ...write, pane: 'p-slot-' + n, id: 'slot-' + n, text: n === 5 ? 'free' : 'busy' });
+        const busy = [submit(2), submit(3), submit(4)];
+        const free = submit(5);
+        try {
+          await vi.advanceTimersByTimeAsync(14_999);
+          expect(store.ledger.row('two-expired')?.state).toBe('running');
+          expect(store.ledger.row('slot-5')?.child).toBeNull();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(store.ledger.row('two-expired')).toMatchObject({ state: 'failed', delivery: 'none' });
+          expect((await free).state).toBe('done');
+          expect(reads).toBe(2);
+          expect(await two).toMatchObject({ state: 'failed', delivery: 'none' });
+          release(idle);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(store.ledger.row('two-expired')?.state).toBe('failed');
+        } finally {
+          writeFileSync(open, '');
+          await Promise.all([...busy, free]);
+        }
+        expect(readFileSync(log, 'utf8').trim().split('\n').sort()).toEqual(['busy', 'busy', 'busy', 'free', 'typed']);
+        return;
+      }
       release(
         snapshot([{ ...p, state: outcome === 'failed' ? 'idle' : 'working' }], {
           startedAt: Date.now(),
@@ -372,6 +433,7 @@ echo '{"started":true,"turn":10}'
       stale(idle);
       release(idle);
       fleet.stop();
+      vi.useRealTimers();
     }
   },
 );
