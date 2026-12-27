@@ -81,7 +81,9 @@ export class Ledger {
   }
 
   running(): Row[] {
-    return this.db.prepare("SELECT * FROM ledger WHERE state='running' ORDER BY rowid").all() as unknown as Row[];
+    return this.db
+      .prepare("SELECT * FROM ledger WHERE state='running' OR child IS NOT NULL ORDER BY rowid")
+      .all() as unknown as Row[];
   }
 
   // Reserve the ID and fingerprint in the same transaction as the audit entry.
@@ -140,15 +142,27 @@ export class Ledger {
     }
   }
 
-  finish(id: string, r: Result): Row {
+  // Keep the process record through another restart if an unidentified
+  // group outlives the bounded startup wait.
+  finish(id: string, r: Result, keepChild = false): Row {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db
         .prepare(
           `UPDATE ledger SET state=?,reason=?,exit=?,delivery=?,turn=?,made_pane=?,
-        child=NULL,text=CASE WHEN ?='done' THEN NULL ELSE text END WHERE id=? AND state='running'`,
+        child=CASE WHEN ? THEN child END,text=CASE WHEN ?='done' THEN NULL ELSE text END WHERE id=? AND (state='running' OR (state='unsure' AND child IS NOT NULL))`,
         )
-        .run(r.state, r.reason, r.exit ?? null, r.delivery ?? null, r.turn ?? null, r.madePane ?? null, r.state, id);
+        .run(
+          r.state,
+          r.reason,
+          r.exit ?? null,
+          r.delivery ?? null,
+          r.turn ?? null,
+          r.madePane ?? null,
+          Number(keepChild),
+          r.state,
+          id,
+        );
       this.db.prepare('UPDATE audit SET reason=? WHERE write_id=?').run(r.state, id);
       this.db.exec('COMMIT');
       return this.row(id)!;
@@ -176,7 +190,20 @@ export class Ledger {
     this.db.prepare(pinned ? 'INSERT OR IGNORE INTO pins VALUES (?)' : 'DELETE FROM pins WHERE pane=?').run(pane);
   }
 
-  decorate(card: Card): void {
+  private readonly retiring = new Set<string>();
+
+  retiringPane(pane: string, blocked: boolean): void {
+    if (blocked) this.retiring.add(pane);
+    else this.retiring.delete(pane);
+  }
+
+  blocked(pane: string): boolean {
+    return this.retiring.has(pane);
+  }
+
+  // An answer reserves the fingerprint at admission. Only its own launch
+  // check can ignore that reservation. Finished answers always count.
+  decorate(card: Card, own?: string): void {
     const pane = card.key;
     card.pinned = !!this.db.prepare('SELECT 1 FROM pins WHERE pane=?').get(pane);
     card.queue.held = null;
@@ -189,10 +216,11 @@ export class Ledger {
         .get(pane);
       if (head?.agent_session !== card.session) card.queue.held = 'The conversation changed';
     }
-    const pending = this.db.prepare(
-      "SELECT at,child FROM ledger WHERE pane=? AND state='running' ORDER BY rowid LIMIT 1",
-    ).get(pane);
-    if (pending && Date.now() - Number(pending.at) >= 2000) {
+    const pending = this.db
+      .prepare("SELECT at,child FROM ledger WHERE pane=? AND state='running' ORDER BY rowid LIMIT 1")
+      .get(pane);
+    if (this.blocked(pane)) card.reason = 'Waiting for the previous write process to exit';
+    else if (pending && Date.now() - Number(pending.at) >= 2000) {
       card.reason = pending.child ? 'Waiting for roost' : 'Waiting for an earlier write';
     }
     const row = this.db
@@ -214,9 +242,9 @@ export class Ledger {
       this.db
         .prepare(
           `SELECT 1 FROM ledger WHERE pane=? AND fingerprint=?
-      AND state <> 'failed'`,
+      AND state <> 'failed' AND (state <> 'running' OR id IS NOT ?)`,
         )
-        .get(pane, card.dialog.fingerprint)
+        .get(pane, card.dialog.fingerprint, own ?? null)
     ) {
       card.dialog.answerable = false;
       card.dialog.why = 'Already answered or in progress';

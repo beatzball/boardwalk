@@ -25,45 +25,46 @@ function start(pid: number): string | null {
   }
 }
 
-function alive(pid: number): boolean {
+// EPERM is a group owned by someone else. Once a group is gone or
+// inaccessible we must never use that number again, even for escalation.
+function group(pid: number, signal: NodeJS.Signals | 0 = 0): boolean {
   try {
-    process.kill(-pid, 0);
+    process.kill(-pid, signal);
     return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false;
-    throw e;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH' || code === 'EPERM') return false;
+    throw err;
   }
 }
 
-async function retire(child: string): Promise<void> {
+async function retire(child: string): Promise<number | null> {
   const { pid, stamp } = JSON.parse(child);
   if (!Number.isSafeInteger(pid) || pid <= 1 || !stamp) throw new Error('Invalid process record');
-  if (!alive(pid)) return;
+  if (!group(pid)) return null;
   const actual = start(pid);
-  if (actual && actual !== stamp) return;
-  // A missing leader can leave descendants. Wait for that group to drain
-  // without signalling a process whose identity cannot be verified.
-  const signal = (sig: NodeJS.Signals) => {
-    try {
-      process.kill(-pid, sig);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
-    }
-  };
-  if (actual) signal('SIGTERM');
+  if (actual && actual !== stamp) return null;
+  if (actual && !group(pid, 'SIGTERM')) return null;
   const deadline = Date.now() + 5000;
-  while (alive(pid)) {
+  while (group(pid)) {
     if (Date.now() >= deadline) {
+      // A helper can outlive its leader. There is no longer proof of who
+      // owns that group. Keep the pane closed, without signalling it.
+      if (!actual) return pid;
       const current = start(pid);
-      if (current === stamp) signal('SIGKILL');
-      else if (current) return;
+      if (!current) return pid;
+      if (current !== stamp || !group(pid, 'SIGKILL')) return null;
+      return group(pid) ? pid : null;
     }
-    await delay(25);
+    await delay(50);
   }
+  return null;
 }
 
+type Lookup = (key: string, own?: string) => Card | undefined;
+
 export class Driver {
-  private readonly ready: Promise<void>;
+  private readonly recovering = new Map<string, Promise<void>>();
   private readonly tails = new Map<string, Promise<void>>();
   private readonly waiters: Array<() => void> = [];
   private active = 0;
@@ -71,28 +72,56 @@ export class Driver {
   constructor(
     private readonly store: Store,
     private readonly enabled: boolean,
-    private readonly lookup: (key: string) => Card | undefined,
+    private readonly lookup: Lookup,
     private readonly env = process.env,
     private readonly changed = () => {},
+    private readonly readFleet: () => Promise<boolean> = async () => false,
   ) {
-    this.ready = enabled ? this.recover() : Promise.resolve();
-    // A cleanup failure keeps the gate closed. Surface it to every caller,
-    // including one that arrives long after startup completed.
-    void this.ready.catch(() => console.error('Board could not retire previous writes'));
+    // Read-only boards own cleanup too. A helper left over from a crash
+    // must not type when its input box clears.
+    const panes = new Map<string, Row[]>();
+    for (const row of store.ledger.running()) {
+      const rows = panes.get(row.pane) ?? [];
+      rows.push(row);
+      panes.set(row.pane, rows);
+    }
+    for (const [pane, rows] of panes) {
+      store.ledger.retiringPane(pane, true);
+      const ready = this.recover(pane, rows);
+      this.recovering.set(pane, ready);
+      void ready.catch(() => console.error('Board could not retire a previous write'));
+    }
   }
 
-  private async recover(): Promise<void> {
-    // Every row here predates this board. A missing group or an open gate
-    // is no proof of delivery. Recovery never calls the dispatch path.
-    const rows = this.store.ledger.running();
-    await Promise.all(rows.map((row) => row.child && retire(row.child)));
-    for (const row of rows)
-      this.store.ledger.finish(row.id, { state: 'unsure', reason: 'Board restarted. Look at the pane' });
-    if (rows.length) this.changed();
+  private async recover(pane: string, rows: Row[]): Promise<void> {
+    const ledger = this.store.ledger;
+    const waiting = new Map<string, number>();
+    await Promise.all(
+      rows.map(async (row) => {
+        const pid = row.child ? await retire(row.child) : null;
+        if (pid) waiting.set(row.id, pid);
+        ledger.finish(row.id, { state: 'unsure', reason: 'Board restarted. Look at the pane' }, !!pid);
+      }),
+    );
+    this.recovering.delete(pane);
+    // The first wait is bounded. After that an orphan only needs a group
+    // probe: we have no authority to signal it or to trust a new leader.
+    const drain = () => {
+      for (const [id, pid] of waiting) {
+        if (group(pid)) continue;
+        ledger.finish(id, { state: 'unsure', reason: 'Board restarted. Look at the pane' });
+        waiting.delete(id);
+      }
+      if (waiting.size) setTimeout(drain, 1000).unref();
+      else ledger.retiringPane(pane, false);
+      this.changed();
+    };
+    drain();
   }
 
-  private check(w: Write): Card {
-    const card = this.lookup(w.pane);
+  private check(w: Write, own?: string): Card {
+    if (this.store.ledger.blocked(w.pane)) throw new Error('Waiting for the previous write process to exit');
+    const card = this.lookup(w.pane, own);
     if (
       typeof w.action !== 'string' ||
       !card ||
@@ -132,7 +161,7 @@ export class Driver {
       (w.fingerprint !== undefined && typeof w.fingerprint !== 'string')
     )
       throw new Error('Invalid write');
-    await this.ready;
+    await this.recovering.get(w.pane);
     if (!canWrite(this.store, this.enabled, session, key)) throw new Error('Write refused');
     const ledger = this.store.ledger;
     const prior = ledger.take(w, session, () => this.check(w));
@@ -177,7 +206,10 @@ export class Driver {
     let released = false;
     try {
       if (!canWrite(this.store, this.enabled, session, key)) throw new Error('Write refused');
-      const card = this.check(w);
+      // The last published status can still show the pane at rest even
+      // after roost has begun a turn. A waiting writer needs a later sample.
+      if (previous && !(await this.readFleet())) throw new Error('Fleet read failed');
+      const card = this.check(w, w.id);
       if (w.action === 'pin' || w.action === 'unpin') {
         ledger.pin(w.pane, w.action === 'pin');
         return ledger.finish(w.id, { state: 'done', reason: w.action === 'pin' ? 'Pinned' : 'Unpinned' });
@@ -185,7 +217,7 @@ export class Driver {
       const r = await runVerb(w, session, card, this.env, (pid) => {
         const stamp = start(pid);
         if (!stamp || !canWrite(this.store, this.enabled, session, key)) throw new Error('Launch refused');
-        this.check(w);
+        this.check(w, w.id);
         ledger.record(w.id, JSON.stringify({ pid, stamp }));
         released = true;
       });
@@ -204,8 +236,8 @@ export class Driver {
 }
 
 let driver: Driver | undefined;
-export function startDriver(lookup: (key: string) => Card | undefined, changed: () => void): void {
-  if (boardStore) driver = new Driver(boardStore, boardWrites, lookup, process.env, changed);
+export function startDriver(lookup: Lookup, changed: () => void, readFleet: () => Promise<boolean>): void {
+  if (boardStore) driver = new Driver(boardStore, boardWrites, lookup, process.env, changed, readFleet);
 }
 
 export function drive(event: H3Event, key: unknown, w: Write) {

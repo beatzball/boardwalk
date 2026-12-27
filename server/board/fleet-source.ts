@@ -129,6 +129,7 @@ export class FleetSource implements CardSource {
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   private statusDue = Number.POSITIVE_INFINITY;
   private statusBusy = false;
+  private readonly writeReads: Array<(ok: boolean) => void> = [];
   private statusAgain = false;
   private lastStatusAt = Number.NEGATIVE_INFINITY;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
@@ -522,6 +523,16 @@ export class FleetSource implements CardSource {
     this.statusDue = Number.POSITIVE_INFINITY;
   }
 
+  // A read already under way may have sampled the pane before the write.
+  // Take only the waiters present at the start of a new read.
+  readForWrite(): Promise<boolean> {
+    if (this.mode !== 'live' && this.mode !== 'polling') return Promise.resolve(false);
+    const result = new Promise<boolean>(resolve => this.writeReads.push(resolve));
+    this.clearStatusTimer();
+    void this.runStatus();
+    return result;
+  }
+
   private async runStatus(): Promise<void> {
     // Never two at once: one asked for during a read runs after it.
     if (this.statusBusy) {
@@ -529,6 +540,8 @@ export class FleetSource implements CardSource {
       return;
     }
     const gen = this.gen;
+    const waiting = this.writeReads.splice(0);
+    let updated = false;
     this.statusBusy = true;
     this.lastStatusAt = this.deps.now();
     try {
@@ -549,6 +562,7 @@ export class FleetSource implements CardSource {
       this.forgetGonePanes();
       this.publish();
       await this.afterChange(gen);
+      updated = this.fresh;
     } catch (err) {
       if (gen !== this.gen) return;
       this.fresh = false;
@@ -556,6 +570,15 @@ export class FleetSource implements CardSource {
       this.publish();
     } finally {
       this.statusBusy = false;
+      for (const done of waiting) done(updated && gen === this.gen);
+      if (this.writeReads.length) {
+        if (gen === this.gen && (this.mode === 'live' || this.mode === 'polling')) {
+          this.statusAgain = false;
+          void this.runStatus();
+          return;
+        }
+        for (const done of this.writeReads.splice(0)) done(false);
+      }
       if (gen === this.gen) {
         if (this.statusAgain) {
           this.statusAgain = false;
@@ -670,17 +693,17 @@ export class FleetSource implements CardSource {
     this.wantStatus(0,true);
   }
 
-  writeCard(key: string): Card | undefined {
+  writeCard(key: string, own?: string): Card | undefined {
     const card = this.store.get(key);
     if (!card) return undefined;
-    const live = this.withActions({ ...card, queue: { ...card.queue } });
+    const live = this.withActions({ ...card, queue: { ...card.queue } }, own);
     const facts = this.model.factsFor(card);
     // The feed abbreviates paths for display. Only the server uses the raw directory.
     if (facts) live.dir = rawDir(facts);
     return live;
   }
 
-  private withActions(card: Card): Card {
+  private withActions(card: Card, own?: string): Card {
     const facts = this.model.factsFor(card);
     if (facts) {
       card.session = facts.pane.sessionId;
@@ -695,10 +718,10 @@ export class FleetSource implements CardSource {
       card.dialog = { fingerprint: dialog.fingerprint, kind: dialog.kind, openedAt: facts?.since ?? null,
         answerable: false, why: 'Read the whole request first' };
     }
-    this.deps.marks?.ledger.decorate(card);
+    this.deps.marks?.ledger.decorate(card, own);
     if (!this.firstSeen.has(card.key)) this.firstSeen.set(card.key,this.deps.now());
     const starting = facts?.state === null && !!this.deps.marks?.ledger.starting(card.key,this.firstSeen.get(card.key)!);
-    if (starting) card.reason = 'starting';
+    if (starting && !this.deps.marks?.ledger.blocked(card.key)) card.reason = 'starting';
     if (card.pinned && facts && place(facts,this.deps.now()).row > 7) {
       card.column = 'pinned';
       card.group = null;
@@ -712,6 +735,9 @@ export class FleetSource implements CardSource {
       }
     }
     card.actions = allowed(card, facts, fresh, this.deps.now(), directory, starting);
+    if (this.deps.marks?.ledger.blocked(card.key)) {
+      for (const name of Object.keys(card.actions) as (keyof Card['actions'])[]) card.actions[name] = card.reason;
+    }
     return card;
   }
 

@@ -87,12 +87,14 @@ if [ "$STEP" = typed ]; then kill -KILL "$PPID"; fi
       const target = card({ key: w.pane, session: w.session, actions: { reply: null } });
       const readonly = new Driver(store, false, () => target, env);
       await expect(readonly.write(id, key, w)).rejects.toThrow();
+      await expect.poll(() => store.ledger.row(w.id)?.state, { timeout: 8000 }).toBe('unsure');
+      if (step === 'waiting') expect(existsSync(join(dir, 'stopped'))).toBe(true);
+      writeFileSync(join(dir, 'clear'), '');
       const restarted = new Driver(store, true, () => target, env);
       const row = await restarted.write(id, key, w);
       expect(row.state).toBe('unsure');
       expect(row.child).toBeNull();
-      if (step === 'waiting') expect(existsSync(join(dir, 'stopped'))).toBe(true);
-      writeFileSync(join(dir, 'clear'), '');
+
       expect((await restarted.write(id, key, w)).state).toBe('unsure');
       await expect(restarted.write(id, key, { ...w, text: 'changed' })).rejects.toThrow();
       const file = join(dir, 'log');
@@ -105,6 +107,7 @@ if [ "$STEP" = typed ]; then kill -KILL "$PPID"; fi
         expect(readFileSync(join(dir, 'stdin'), 'utf8')).toBe('');
       }
     } finally {
+      writeFileSync(join(dir, 'clear'), '');
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
@@ -186,5 +189,85 @@ echo '{"started":true,"turn":7}'
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('waits for a helper that ignores TERM and closes every pipe', async () => {
+  const { runChild } = await import('../../server/fleet/run.js');
+  const dir = mkdtempSync(join(tmpdir(), 'drive-helper-'));
+  let leader = 0;
+  try {
+    const r = await runChild(
+      '/bin/sh',
+      [
+        '-c',
+        `
+      (trap '' TERM; echo ready > "$HOME/ready"; exec sleep 30) </dev/null >/dev/null 2>&1 &
+      wait
+    `,
+      ],
+      {
+        env: { HOME: dir, PATH: process.env.PATH },
+        timeoutMs: 500,
+        beforeRelease: (pid) => {
+          leader = pid;
+        },
+      },
+    );
+    expect(existsSync(join(dir, 'ready'))).toBe(true);
+    expect(r.outcome).toBe('timeout');
+    await expect
+      .poll(
+        () => {
+          try {
+            process.kill(-leader, 0);
+            return true;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false;
+            throw err;
+          }
+        },
+        { timeout: 3000 },
+      )
+      .toBe(false);
+  } finally {
+    if (leader)
+      try {
+        process.kill(-leader, 'SIGKILL');
+      } catch {
+        /* gone */
+      }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('ignores late input errors and treats a forged launch refusal as unknown', async () => {
+  const { runChild } = await import('../../server/fleet/run.js');
+  const { Socket } = await import('node:net');
+  const { vi } = await import('vitest');
+  const original = Socket.prototype.end;
+  let fired = false;
+  const mock = vi.spyOn(Socket.prototype, 'end').mockImplementation(function (
+    this: InstanceType<typeof Socket>,
+    ...args: unknown[]
+  ) {
+    const result = Reflect.apply(original, this, args);
+    if (args[0] === 'go\n')
+      queueMicrotask(() => {
+        fired = true;
+        this.emit('error', new Error('late'));
+      });
+    return result;
+  });
+  try {
+    const options = { env: {}, timeoutMs: 2000, beforeRelease: () => {} };
+    const delivered = await runChild('/bin/sh', ['-c', 'echo delivered'], options);
+    expect(fired).toBe(true);
+    expect(delivered.outcome).toBe('ok');
+    const spoof = await runChild('/bin/sh', ['-c', 'echo unavailable; exit 127'], options);
+    expect(spoof.outcome).toBe('exit');
+    expect((await runChild('/no/such/file', [], options)).outcome).toBe('not-found');
+  } finally {
+    mock.mockRestore();
   }
 });

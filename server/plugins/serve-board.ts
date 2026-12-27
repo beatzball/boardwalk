@@ -29,7 +29,7 @@ import { GraphSource, setGraphSource } from '../graph/source.js';
 export default function serveBoard(nitroApp: NitroApp) {
   const fleet = createFleetSource({ marks: boardStore });
   setCardSource(fleet);
-  startDriver(key => fleet.writeCard(key), () => fleet.refreshWrites());
+  startDriver((key, own) => fleet.writeCard(key, own), () => fleet.refreshWrites(), () => fleet.readForWrite());
   fleet.start();
   const graph = new GraphSource(fleet, () => fleet.graphBoot());
   setGraphSource(graph);

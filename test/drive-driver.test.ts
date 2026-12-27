@@ -2,6 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, afterAll, afterEach, expect, it } from 'vitest';
+import { paneCard } from '../server/board/build.js';
+import { allowed } from '../server/drive/rules.js';
+import { facts } from './lib/fleet-facts.js';
 import { Store } from '../server/gate/store.js';
 import { Driver } from '../server/drive/driver.js';
 import { command, result } from '../server/drive/verbs.js';
@@ -21,8 +24,8 @@ afterAll(() => {
 });
 const driver = new Driver(store, true, () => target, env);
 beforeEach(() => {
-  mkdirSync(join(dir, 'bin'),{recursive:true});
-  writeFileSync(log,'');
+  mkdirSync(join(dir, 'bin'), { recursive: true });
+  writeFileSync(log, '');
   writeFileSync(
     join(dir, 'bin/roost'),
     `#!/bin/sh
@@ -136,13 +139,17 @@ it.each([
 });
 
 it('answers by fingerprint even across tabs and never retries an unknown result', async () => {
-  const dialog = card({
-    key: pane,
-    session: 'agent',
-    actions: { approve: null, deny: null },
-    dialog: { kind: 'permission', fingerprint: 'fp', openedAt: 1, answerable: true, why: null },
-  });
-  const run = new Driver(store, true, () => dialog, env);
+  const request = { kind: 'permission', fingerprint: 'fp', harness: 'claude', options: null, answered: null };
+  const blocked = facts({ sessionId: 'agent', roostId: pane, shell: false }, { state: 'blocked', dialog: request });
+  const live = (_pane: string, own?: string) => {
+    const current = paneCard(blocked, Date.now(), dir);
+    // The detail read established that this exact request is complete.
+    current.dialog = { kind: request.kind, fingerprint: request.fingerprint, openedAt: 1, answerable: true, why: null };
+    store.ledger.decorate(current, own);
+    current.actions = allowed(current, blocked, true, Date.now());
+    return current;
+  };
+  const run = new Driver(store, true, live, env);
   writeFileSync(
     join(dir, 'bin/roost'),
     `#!/bin/sh
@@ -152,9 +159,12 @@ exit 10
   );
   const answer = { id: 'a', pane, session: 'agent', action: 'approve', fingerprint: 'fp' } as const;
   const pending = run.write(id, key, answer);
-  await expect(run.write(id, key, { ...answer, action: 'deny', id: 'b' })).rejects.toThrow();
+  const tab = store.createSession(Date.now(), 'write');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(live(pane).actions.approve).toBeTruthy();
+  await expect(run.write(tab.id, tab.key, { ...answer, action: 'deny', id: 'b' })).rejects.toThrow();
   expect((await pending).state).toBe('unsure');
-  store.ledger.decorate(dialog);
+  const dialog = live(pane);
   expect(dialog.dialog?.answerable).toBe(false);
   dialog.dialog!.fingerprint = 'another';
   dialog.dialog!.answerable = true;
@@ -204,7 +214,14 @@ while [ ! -f "${dir}/$last" ]; do sleep 0.03; done
 echo '{"started":false}'
 `,
   );
-  const pool = new Driver(store, true, (p) => card({ key: p, session: 'agent', actions: { reply: null } }), env);
+  const pool = new Driver(
+    store,
+    true,
+    (p) => card({ key: p, session: 'agent', actions: { reply: null } }),
+    env,
+    () => {},
+    async () => true,
+  );
   const submit = (p: string, text: string) => pool.write(id, key, { ...write, pane: p, id: text, text });
   const jobs = [
     submit('p-a', 'one'),
@@ -264,7 +281,7 @@ it('holds a queued reply across session changes and does not start it on a read 
 it('keeps pins on disk and removes failed text on dismissal without freeing the ID', async () => {
   const run = new Driver(store, true, () => card({ key: pane, session: 'agent', actions: { pin: null } }), env);
   await run.write(id, key, { id: 'pin', pane, action: 'pin', session: 'agent' });
-  await driver.write(id,key,{...write,id:'to-dismiss',text:'too large'.repeat(8192)});
+  await driver.write(id, key, { ...write, id: 'to-dismiss', text: 'too large'.repeat(8192) });
   const second = Store.open(dir);
   try {
     const copy = card({ key: pane });
@@ -275,5 +292,145 @@ it('keeps pins on disk and removes failed text on dismissal without freeing the 
     expect(second.ledger.row('to-dismiss')?.state).toBe('failed');
   } finally {
     second.close();
+  }
+});
+
+it.each(['working', 'failed', 'in flight'])(
+  'waits for a read begun after the first turn, then refuses on %s',
+  async (outcome) => {
+    const { FleetSource } = await import('../server/board/fleet-source.js');
+    const { recordedPane, snapshot } = await import('./lib/fleet-facts.js');
+    const p = recordedPane('%1', { roostId: pane, sessionId: 'agent', state: 'idle', shell: false });
+    const idle = snapshot([p], { startedAt: Date.now(), panesAt: Date.now() });
+    let release!: (answer: typeof idle) => void;
+    const held = new Promise<typeof idle>((resolve) => {
+      release = resolve;
+    });
+    let stale!: (answer: typeof idle) => void;
+    const earlier = new Promise<typeof idle>((resolve) => {
+      stale = resolve;
+    });
+    let reads = 0;
+    const fleet = new FleetSource({
+      marks: store,
+      now: Date.now,
+      home: dir,
+      project: async () => null,
+      fileStamp: async () => null,
+      summarise: async () => {
+        throw new Error('No transcript');
+      },
+      reader: {
+        read: async () => {
+          if (++reads === 1) return idle;
+          return outcome === 'in flight' && reads === 2 ? earlier : held;
+        },
+        readEventLog: async () => ({ ok: false, end: 'log-off', warnings: [], lines: [], cursor: null, skipped: 0 }),
+        followEvents: () => ({ stop() {} }),
+        readReply: async () => ({ ok: false, warnings: [] }),
+      },
+    });
+    const runner = new Driver(
+      store,
+      true,
+      (p, own) => fleet.writeCard(p, own),
+      env,
+      () => {},
+      () => fleet.readForWrite(),
+    );
+    fleet.start();
+    try {
+      await fleet.ready();
+      writeFileSync(
+        join(dir, 'bin/roost'),
+        `#!/bin/sh
+echo typed >> "${log}"
+echo '{"started":true,"turn":10}'
+`,
+      );
+      const before = outcome === 'in flight' ? fleet.readForWrite() : undefined;
+      const one = runner.write(id, key, { ...write, id: 'one-' + outcome });
+      const two = runner.write(id, key, { ...write, id: 'two-' + outcome });
+      expect((await one).state).toBe('done');
+      expect(reads).toBe(2);
+      if (before) {
+        stale(idle);
+        expect(await before).toBe(true);
+        expect(reads).toBe(3);
+      }
+      expect(store.ledger.row('two-' + outcome)?.child).toBeNull();
+      release(
+        snapshot([{ ...p, state: outcome === 'failed' ? 'idle' : 'working' }], {
+          startedAt: Date.now(),
+          panesAt: Date.now(),
+          ok: outcome !== 'failed',
+        }),
+      );
+      expect(await two).toMatchObject({ state: 'failed', delivery: 'none' });
+      expect(readFileSync(log, 'utf8')).toBe('typed\n');
+    } finally {
+      stale(idle);
+      release(idle);
+      fleet.stop();
+    }
+  },
+);
+
+it.each(['different start', 'EPERM', 'missing leader'])('isolates a group with %s', async (condition) => {
+  const { vi } = await import('vitest');
+  const { spawn } = await import('node:child_process');
+  const leader = spawn('/bin/sh', ['-c', 'sleep 60 & echo ready; wait'], {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  await new Promise<void>((resolve) => leader.stdout.once('data', () => resolve()));
+  const pid = leader.pid!;
+  const interrupted = { ...write, id: condition };
+  store.ledger.take(interrupted, id, () => {});
+  store.ledger.record(interrupted.id, JSON.stringify({ pid, stamp: 'another instant' }));
+  const realKill = process.kill;
+  const calls: unknown[] = [];
+  const spy = vi.spyOn(process, 'kill').mockImplementation((n, sig) => {
+    if (n !== -pid) return realKill(n, sig);
+    calls.push(sig);
+    if (condition === 'EPERM') throw Object.assign(new Error('Denied'), { code: 'EPERM' });
+    if (sig !== 0) throw new Error('Unidentified group was signalled');
+    return realKill(n, 0);
+  });
+  const release = () => {
+    try {
+      realKill(-pid, 'SIGKILL');
+    } catch {
+      /* gone */
+    }
+  };
+  try {
+    if (condition === 'missing leader') {
+      await new Promise<void>((resolve) => {
+        leader.once('exit', () => resolve());
+        leader.kill('SIGKILL');
+      });
+      expect(realKill(-pid, 0)).toBe(true);
+    }
+    const run = new Driver(store, true, (p) => card({ key: p, session: 'agent', actions: { reply: null } }), env);
+    const other = run.write(id, key, { ...write, id: 'other-' + condition, pane: 'p-free' }).catch(() => undefined);
+    await expect.poll(() => store.ledger.row('other-' + condition)?.state, { timeout: 1600 }).toBe('done');
+    await other;
+    if (condition === 'missing leader') {
+      await expect.poll(() => store.ledger.row(condition)?.state, { timeout: 8000 }).toBe('unsure');
+      const view = card({ key: pane });
+      store.ledger.decorate(view);
+      expect(view.reason).toContain('previous');
+      await expect(run.write(id, key, { ...write, id: 'blocked' })).rejects.toThrow();
+      release();
+      await expect.poll(() => store.ledger.row(condition)?.child, { timeout: 4000 }).toBeNull();
+    }
+    expect(store.ledger.row(condition)?.state).toBe('unsure');
+    expect(calls.every((sig) => sig === 0)).toBe(true);
+    if (condition === 'different start') expect(realKill(-pid, 0)).toBe(true);
+    expect((await run.write(id, key, { ...write, id: 'free-' + condition })).state).toBe('done');
+  } finally {
+    release();
+    spy.mockRestore();
   }
 });
