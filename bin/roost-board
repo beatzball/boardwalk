@@ -64,7 +64,7 @@ die() {
 }
 
 usage() {
-  echo "usage: roost board [status|setup]" >&2
+  echo "usage: roost board [--new-link|status|setup]" >&2
   exit 2
 }
 
@@ -165,7 +165,7 @@ start() {
   # and listens on a Unix socket instead of the port if NITRO_UNIX_SOCKET is set.
   export NITRO_HOST=127.0.0.1 NITRO_PORT="$port" ROOST_EXT_STATE="$state"
   unset NITRO_UNIX_SOCKET
-  exec "$node" "$server"
+  exec "$node" "$server" "$@"
 }
 
 status() {
@@ -221,8 +221,9 @@ setup() {
 
 case "${1:-}" in
   '') [ "$#" -le 1 ] || usage; start ;;
+  --new-link) [ "$#" -eq 1 ] || usage; start --new-link ;;
   status) [ "$#" -eq 1 ] || usage; status ;;
   setup) [ "$#" -eq 1 ] || usage; setup ;;
-  -h | --help | help) echo "usage: roost board [status|setup]"; exit 0 ;;
+  -h | --help | help) echo "usage: roost board [--new-link|status|setup]"; exit 0 ;;
   *) usage ;;
 esac

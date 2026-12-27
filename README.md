@@ -57,8 +57,13 @@ For a socket path, set `ROOST_SOCKET` to the path and use `-S`. Without a
 port override, the launcher uses the last port it used in this checkout,
 or 7420 on the first start.
 
-The launcher listens on `127.0.0.1` and prints a one-time link. Open the
-full link in your browser within 15 minutes. It signs that browser in.
+The launcher listens on `127.0.0.1`. On first start, open the full one-time
+link in your browser within 15 minutes. Keep it private. A browser session
+lasts up to 30 days without a visit. If a session already has the access
+this start allows, the terminal prints only the address and access mode.
+To sign in another browser, stop the board and start it with
+`bin/roost-board --new-link` (installed, `roost board --new-link`).
+
 The board stays in the foreground. Press Ctrl-C in its terminal to stop it.
 
 From another terminal in the checkout, check whether it is running and
@@ -67,6 +72,29 @@ see its address and version.
 ```sh
 bin/roost-board status
 ```
+
+## Who can write
+
+Start the built board in a terminal outside the roost server it watches.
+An ordinary terminal or a pane on a different tmux server can give you a
+write link. Inside roost, or if the board cannot tell where it started,
+it only reads, even for browsers with a previous write key. Existing
+browsers and links from older versions have read access. The board still
+has no reply controls.
+
+A write link gives that browser a session cookie and a second secret, the
+write key. The browser saves the key in local storage for this address and
+port. A cookie alone lets another local service read the board. It takes
+both the cookie and its matching key to write. If storage is blocked, allow
+it and restart with `--new-link` to sign in again.
+
+Development uses a separate store under `dev/` in the state directory and
+defaults to read only. For a write link, run `BOARDWALK_DEV_WRITES=1 npm run dev`
+outside roost with the three variables above set. Use a separate port too.
+
+A program running as your user can change the store or run roost itself
+with `--force`. If another program takes the board's port after you stop
+it, opening that address can let it read your stored key.
 
 ## Planned
 

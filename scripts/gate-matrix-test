@@ -19,11 +19,17 @@ echo "== the matrix against the built board"
 scripts/gate-matrix dist/server/server/index.mjs
 
 echo
-echo "== the control: the gate's checks off"
-trap 'rm -rf dist/gate-off' EXIT
+echo "== the matrix with the stand-in write"
+trap 'rm -rf dist/gate-off dist/gate-matrix' EXIT
+if ! build_log="$(BOARDWALK_BUILD_MATRIX=1 LITRO_MODE=server npx --no-install nitro build 2>&1)"; then
+  printf '%s\n' "$build_log" >&2
+  exit 1
+fi
+scripts/gate-matrix dist/gate-matrix/server/index.mjs
 # nitro alone, not litro build: the client in dist/client/ is the same either
 # way, and the build's own output only matters when it fails.
-if ! build_log="$(BOARDWALK_BUILD_GATE_OFF=1 LITRO_MODE=server npx --no-install nitro build 2>&1)"; then
+echo "== the control: the gate's checks off"
+if ! build_log="$(BOARDWALK_BUILD_MATRIX=1 BOARDWALK_BUILD_GATE_OFF=1 LITRO_MODE=server npx --no-install nitro build 2>&1)"; then
   printf '%s\n' "$build_log" >&2
   echo "gate-matrix-test: the control build failed" >&2
   exit 1
@@ -42,6 +48,10 @@ for name in \
   'loopback, right Host, no cookie: 401' \
   'loopback, Host: evil.example: 403' \
   'loopback, forged Origin, no cookie, POST: 403' \
+  'write without cookie' \
+  'write without key' \
+  'write with wrong key' \
+  'write with another browser key' \
   'static file, no cookie: 401'; do
   grep -qF "FAIL $name" <<<"$out" || {
     echo "gate-matrix-test: with the gate off, the row \"$name\" still passed." >&2

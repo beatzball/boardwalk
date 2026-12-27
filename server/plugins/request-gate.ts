@@ -19,6 +19,8 @@
  * dev gate runs in the dev server itself, ahead of its own static files
  * (nitro.config.ts, `devHandlers`).
  */
+import { resolve } from 'node:path';
+import { mayWrite } from '../gate/write.js';
 import type { NitroApp } from 'nitropack/types';
 import { defineEventHandler } from 'h3';
 import { cookieValues } from '../gate/policy.js';
@@ -36,11 +38,15 @@ declare const __BOARDWALK_GATE_OFF__: boolean | undefined;
 /** The fleet shares the gate's connection and browser identities. */
 export let boardStore: Store | undefined;
 
+// Shared with the driver so a restart inside roost also stops queued writes.
+export let boardWrites = false;
+
 export default function requestGate(nitroApp: NitroApp) {
   if (process.dev) {
+    boardWrites = process.env.BOARDWALK_DEV_ALLOWED === '1';
     // The front server ran the gate. Its worker has a separate request
     // context, so look the forwarded cookie up again for the viewer.
-    const store = Store.open(stateDir());
+    const store = Store.open(resolve(stateDir(), 'dev'));
     boardStore = store;
     nitroApp.h3App.stack.unshift({
       route: '',
@@ -60,10 +66,11 @@ export default function requestGate(nitroApp: NitroApp) {
 
   const store = Store.open(stateDir());
   boardStore = store;
-  nitroApp.h3App.stack.unshift({ route: '', handler: createGate(store, { checksOff }) });
+  boardWrites = mayWrite(process.env);
+  nitroApp.h3App.stack.unshift({ route: '', handler: createGate(store, { checksOff, writes: boardWrites }) });
 
   // The port the node-server entry is about to listen on, read the way it
   // reads it (NITRO_PORT, then PORT, then 3000).
   const port = Number(process.env.NITRO_PORT || process.env.PORT) || 3000;
-  printLink(store, port);
+  printLink(store, port, boardWrites, process.argv.slice(2).includes('--new-link'));
 }

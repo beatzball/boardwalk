@@ -84,9 +84,9 @@ async function freePort(): Promise<number> {
 }
 
 /** `roost board ...` in the background, as a person runs it in a terminal. */
-function startBoard(extra: NodeJS.ProcessEnv = {}): Started {
+function startBoard(extra: NodeJS.ProcessEnv = {}, args: string[] = []): Started {
   let out = '';
-  const child = spawn(path.join(server.roostHome, 'bin/roost'), ['board'], {
+  const child = spawn(path.join(server.roostHome, 'bin/roost'), ['board', ...args], {
     env: { ...env, ...extra },
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -267,8 +267,11 @@ describe('roost board, installed with roost ext install', () => {
     expect(v.stdout).toMatch(/\bok\b/);
   }, 300_000);
 
-  it('serves the page, refuses a second run, and says where the first one is', async () => {
+  it('serves the page, refuses a second run, and says where the first one is', async ({ onTestFinished }) => {
     const board = startBoard({ BOARDWALK_PORT: String(port) });
+    onTestFinished(async () => {
+      if (board.child.exitCode === null && board.child.signalCode === null) await stopBoard(board);
+    });
     const page = await openPage(board);
     expect(page.port).toBe(port);
     // The board's own page, not the gate's "no session" answer.
@@ -309,7 +312,14 @@ describe('roost board, installed with roost ext install', () => {
   });
 
   it('starts again on the saved port, over the old pid file', async () => {
-    const board = startBoard();
+    const returning = startBoard();
+    await waitFor(() => {
+      if (returning.child.exitCode !== null) throw new Error(returning.output());
+      return returning.output().includes('writes enabled');
+    }, { what: 'the saved browser' });
+    expect(returning.output()).not.toMatch(LINK);
+    await stopBoard(returning);
+    const board = startBoard({}, ['--new-link']);
     const page = await openPage(board);
     expect(page.port).toBe(port);
     await stopBoard(board);

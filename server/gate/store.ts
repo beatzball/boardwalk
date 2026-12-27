@@ -6,8 +6,8 @@
  * only what nothing else records (AGENTS.md section 8). Deleting it loses no
  * agent and no conversation: each browser needs a new link and starts with fresh marks.
  *
- * Secrets are stored as SHA-256 hashes. The cookie value and the link token
- * are each 32 random bytes, so a hash cannot be turned back into either, and
+ * Secrets are stored as SHA-256 hashes. Cookies, link tokens and write keys
+ * are each 32 random bytes, so the hashes cannot be reversed, and
  * a copy of this file opens no session. The audit log holds no cookie value,
  * no token and no request body.
  *
@@ -65,7 +65,8 @@ export interface AuditRow {
 
 export type SessionCheck = { ok: true; id: string } | { ok: false; reason: 'no-session' | 'unknown-session' | 'expired-session' };
 
-export type LinkCheck = { ok: true } | { ok: false; reason: 'link-unknown' | 'link-used' | 'link-expired' };
+export type Access = 'read' | 'write';
+export type LinkCheck = { ok: true; access: Access } | { ok: false; reason: 'link-unknown' | 'link-used' | 'link-expired' };
 
 /** Keeps a header value or a path from filling the audit log. */
 function clip(value: string | undefined, max = 256): string | null {
@@ -169,16 +170,23 @@ export class Store {
         UPDATE sessions SET board_loaded = 1 WHERE id IN (SELECT browser FROM seen);
       `);
     }
+    // Pre-upgrade sessions have no key. Outstanding links must never gain one.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'write_hash'").get()) {
+      db.exec('ALTER TABLE sessions ADD COLUMN write_hash TEXT');
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('links') WHERE name = 'access'").get()) {
+      db.exec("ALTER TABLE links ADD COLUMN access TEXT NOT NULL DEFAULT 'read'");
+    }
     return new Store(db);
   }
 
   /** A new one-time link token. Only its hash is kept; the caller prints the token. */
-  mintLink(now = Date.now()): { token: string; expiresAt: number } {
+  mintLink(now = Date.now(), access: Access = 'read'): { token: string; expiresAt: number } {
     const token = newSecret();
     const expiresAt = now + LINK_TTL_MS;
     this.db
-      .prepare('INSERT INTO links (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
-      .run(hashSecret(token), now, expiresAt);
+      .prepare('INSERT INTO links (token_hash, created_at, expires_at, access) VALUES (?, ?, ?, ?)')
+      .run(hashSecret(token), now, expiresAt, access);
     this.audit({ verdict: 'link', reason: 'link-printed' }, now);
     return { token, expiresAt };
   }
@@ -190,9 +198,9 @@ export class Store {
   redeemLink(token: string, now = Date.now()): LinkCheck {
     const hash = hashSecret(token);
     const used = this.db
-      .prepare('UPDATE links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?')
-      .run(now, hash, now);
-    if (used.changes === 1) return { ok: true };
+      .prepare('UPDATE links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING access')
+      .get(now, hash, now);
+    if (used) return { ok: true, access: used.access === 'write' ? 'write' : 'read' };
     const row = this.db.prepare('SELECT used_at FROM links WHERE token_hash = ?').get(hash) as
       | { used_at: number | null }
       | undefined;
@@ -201,13 +209,36 @@ export class Store {
   }
 
   /** A new browser session. Returns the cookie value, which is not kept. */
-  createSession(now = Date.now()): { id: string; cookie: string } {
+  createSession(now = Date.now(), access: Access = 'read') {
     const id = randomUUID();
     const cookie = newSecret();
+    const key = access === 'write' ? newSecret() : undefined;
     this.db
-      .prepare('INSERT INTO sessions (id, cookie_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?)')
-      .run(id, hashSecret(cookie), now, now);
-    return { id, cookie };
+      .prepare('INSERT INTO sessions (id, cookie_hash, created_at, last_seen_at, write_hash) VALUES (?, ?, ?, ?, ?)')
+      .run(id, hashSecret(cookie), now, now, key ? hashSecret(key) : null);
+    return { id, cookie, key };
+  }
+
+  hasSession(writes: boolean, now = Date.now()): boolean {
+    return !!this.db.prepare(`
+      SELECT 1 FROM sessions WHERE last_seen_at >= ? AND (? = 0 OR write_hash IS NOT NULL) LIMIT 1
+    `).get(now - SESSION_IDLE_MS, Number(writes));
+  }
+
+  writers(now = Date.now()) {
+    return this.db.prepare(`
+      SELECT id, created_at FROM sessions WHERE write_hash IS NOT NULL AND last_seen_at >= ? ORDER BY created_at
+    `).all(now - SESSION_IDLE_MS);
+  }
+
+  removeBrowser(id: string): boolean {
+    return this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id).changes === 1;
+  }
+
+  writeHash(id: string, now = Date.now()): string | undefined {
+    const row = this.db.prepare('SELECT write_hash FROM sessions WHERE id = ? AND last_seen_at >= ?')
+      .get(id, now - SESSION_IDLE_MS);
+    return typeof row?.write_hash === 'string' ? row.write_hash : undefined;
   }
 
   /** The session one of the cookie values names, if any is live. */

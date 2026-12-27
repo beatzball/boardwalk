@@ -54,6 +54,9 @@ for (const addrs of Object.values(require("os").networkInterfaces()))
 ')}"
 [ -n "$lan" ] || setup_failed "no non-loopback IPv4 address, so the LAN row cannot run; set BOARDWALK_TEST_LAN_ADDR"
 
+# A configured, empty target under the throwaway directory.
+unset TMUX TMUX_PANE
+export ROOST_HOME="$work" ROOST_SOCKET="$work/socket" ROOST_SOCKET_FLAG=-S
 ROOST_EXT_STATE="$work/state" NITRO_HOST=127.0.0.1 PORT="$port" HOST='' NITRO_PORT='' \
   node "$entry" >"$work/server.log" 2>&1 &
 pid=$!
@@ -68,7 +71,8 @@ wait_for link_printed || setup_failed "the server printed no one-time link"
 wait_for listening || setup_failed "nothing listens on 127.0.0.1:$port"
 
 # Trade the link for the session cookie, as the browser does on a click.
-cookie="$(curl -s -o /dev/null -D - "$link" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: \(boardwalk_session=[^;]*\);.*/\1/p')"
+curl -s -o /dev/null -D "$work/trade" "$link"
+cookie="$(tr -d '\r' < "$work/trade" | sed -n 's/^[Ss]et-[Cc]ookie: \(boardwalk_session=[^;]*\);.*/\1/p')"
 [ -n "$cookie" ] || setup_failed "the link set no session cookie"
 
 base="http://127.0.0.1:$port"
@@ -134,6 +138,27 @@ row "the board's Origin, valid cookie, litro action: past the gate (404, no such
   -H "Origin: $base" -H 'Sec-Fetch-Site: same-origin' -H 'x-litro-action: 1' -H 'content-type: application/json' -d '[]' \
   -H "Cookie: $cookie" "$base/__litro/action/none"
 row "the one-time link a second time: 403" 403 - -- "$link"
+
+if [ "$entry" = dist/server/server/index.mjs ]; then
+  row "the installed build has no matrix action" 404 - -- -H "Cookie: $cookie" "$base/__matrix/write"
+else
+  key="$(tr -d '\r' < "$work/trade" | sed -n 's|^[Ll]ocation: /#write=||p' | grep -E '^[a-zA-Z0-9_-]{43}$' || true)"
+  [ -n "$key" ] || setup_failed "no write key"
+  # A second real browser, through a fresh write link in the throwaway store.
+  node -e '
+    const db = new (require("node:sqlite").DatabaseSync)(process.argv[1]);
+    const hash = require("node:crypto").createHash("sha256").update("second").digest("hex");
+    db.prepare("INSERT INTO links (token_hash, created_at, expires_at, access) VALUES (?, ?, ?, ?)").run(hash, Date.now(), Date.now()+60000, "write");
+  ' "$work/state/board.db"
+  other="$(curl -s -o /dev/null -D - "${link%%=*}=second" | tr -d '\r' | sed -n 's|^[Ll]ocation: /#write=||p')"
+  [ -n "$other" ] && [ "$other" != "$key" ] || setup_failed "no second key"
+  action=(-H "Origin: $base" -H 'Content-Type: application/json' "$base/__matrix/write")
+  row "write without cookie" 401 - -- "${action[@]}" -d "{\"key\":\"$key\"}"
+  row "write without key" 403 - -- "${action[@]}" -H "Cookie: $cookie" -d '{}'
+  row "write with wrong key" 403 - -- "${action[@]}" -H "Cookie: $cookie" -d '{"key":"wrong"}'
+  row "write with another browser key" 403 - -- "${action[@]}" -H "Cookie: $cookie" -d "{\"key\":\"$other\"}"
+  row "write with matching key" 200 has:accepted -- "${action[@]}" -H "Cookie: $cookie" -d "{\"key\":\"$key\"}"
+fi
 
 # LAN address: refused at the socket (curl exit 7). A refusal proves nothing
 # alone, so a listener on every interface must be reachable at the same

@@ -9,6 +9,9 @@ so here.
 
 ## [Unreleased]
 
+- The board prints a read or write link when needed. Start it outside roost
+  for write access and use `--new-link` at startup to add a browser.
+
 - Done cards now show local changes, commits ahead and behind, and open
   pull requests with their checks. Landing and Ready for review group
   cards that still need work (#58).
@@ -68,7 +71,7 @@ so here.
   authority than before, when it asked for none: `roost ext update` shows the
   change on its own line and asks again (#9).
 - `roost board` starts the board in the terminal you run it from, and prints
-  its address and the one-time link. A second `roost board` refuses and says
+  its address and a one-time link when needed. A second `roost board` refuses and says
   where the first one is. `roost board status` says whether it is running, its
   address and its version. An installed board is built once with
   `roost board setup` (it needs npm and the network), and again after each
