@@ -20,6 +20,8 @@
  * summary (server/transcript/) and git (project.ts). A failed read keeps the
  * last good value and adds a warning; nothing here throws into a request.
  */
+import { statSync } from 'node:fs';
+import { allowed } from '../drive/rules.js';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import type { Card, Warning } from '../../board/card.js';
@@ -55,6 +57,7 @@ export const STATUS_DOWN_MS = 5_000;
 export const TICK_MS = 30_000;
 /** After the follow fails for another reason, start again after this long. */
 export const RESTART_AFTER_MS = 30_000;
+const WRITE_READ_LIMIT_MS = 15_000;
 const TRANSCRIPTS_AT_ONCE = 8;
 const REPLIES_AT_ONCE = 4;
 /** A closed pane's conversation stays openable this long, as a died card stays (row 1). */
@@ -104,6 +107,8 @@ export class FleetSource implements CardSource {
   private readonly store = new MemorySource();
   private readonly projects: ProjectNames;
   private model: FleetModel;
+  private fresh = false;
+  private readonly firstSeen = new Map<string,number>();
   private mode: Mode = 'new';
   /** Bumped at every start and stop; a read that finishes under an older one is dropped. */
   private gen = 0;
@@ -125,6 +130,8 @@ export class FleetSource implements CardSource {
   private statusTimer: ReturnType<typeof setTimeout> | null = null;
   private statusDue = Number.POSITIVE_INFINITY;
   private statusBusy = false;
+  private statusSequence = 0;
+  private readonly writeReads = new Map<(ok: boolean) => void, number>();
   private statusAgain = false;
   private lastStatusAt = Number.NEGATIVE_INFINITY;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
@@ -166,7 +173,7 @@ export class FleetSource implements CardSource {
 
   private readonly readers = new Map<string, Set<(change: BoardChange) => void>>();
 
-  /** Private to the store. The feed never carries an agent session ID or cursor.
+  /** Private to the store. The feed never carries a read cursor.
    * A running turn with no earlier end has the same baseline as a fresh pane.
    */
   private endOf(card: Card): string {
@@ -323,6 +330,7 @@ export class FleetSource implements CardSource {
 
   stop(): void {
     this.mode = 'stopped';
+    for (const done of this.writeReads.keys()) done(false);
     this.reviews.stop();
     this.gen += 1;
     this.stopFollow();
@@ -353,6 +361,7 @@ export class FleetSource implements CardSource {
     try {
       const snap = await this.deps.reader.read();
       if (gen !== this.gen) return;
+      this.fresh = snap.ok && snap.running;
       this.statusWarnings = snap.warnings;
       this.eventWarnings = [];
       if (snap.warnings.some((w) => w.code === 'roost-unset')) {
@@ -391,6 +400,7 @@ export class FleetSource implements CardSource {
       this.wantStatus(this.everyMs());
     } catch (err) {
       if (gen !== this.gen) return;
+      this.fresh = false;
       this.statusWarnings = [{ code: 'read-failed', text: `The board could not read the fleet: ${messageOf(err)}` }];
       this.mode = 'down';
       this.rebuild();
@@ -443,6 +453,10 @@ export class FleetSource implements CardSource {
 
   private onLine(e: RoostEvent, gen: number): void {
     this.cursor = e.cursor;
+    if (e.event === 'closed' && e.server === this.model.server) {
+      const pane = this.model.factsOf(e.pane)?.pane.roostId;
+      if (pane) this.deps.marks?.ledger.pin(pane,false);
+    }
     const r = this.model.applyEvent(e, this.deps.now());
     if (r.newServer) {
       void this.boot();
@@ -512,6 +526,25 @@ export class FleetSource implements CardSource {
     this.statusDue = Number.POSITIVE_INFINITY;
   }
 
+  // A read already under way may have sampled the pane before the write.
+  // Keep both active and queued waiters reachable until they settle, even
+  // if the reader or a later transcript read never returns.
+  readForWrite(): Promise<boolean> {
+    if (this.mode !== 'live' && this.mode !== 'polling') return Promise.resolve(false);
+    const result = new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => {
+        clearTimeout(timer);
+        this.writeReads.delete(done);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), WRITE_READ_LIMIT_MS);
+      this.writeReads.set(done, this.statusSequence + 1);
+    });
+    this.clearStatusTimer();
+    void this.runStatus();
+    return result;
+  }
+
   private async runStatus(): Promise<void> {
     // Never two at once: one asked for during a read runs after it.
     if (this.statusBusy) {
@@ -519,11 +552,14 @@ export class FleetSource implements CardSource {
       return;
     }
     const gen = this.gen;
+    const sequence = ++this.statusSequence;
+    let updated = false;
     this.statusBusy = true;
     this.lastStatusAt = this.deps.now();
     try {
       const snap = await this.deps.reader.read();
       if (gen !== this.gen) return;
+      this.fresh = snap.ok && snap.running;
       this.statusWarnings = snap.warnings;
       if (this.mode === 'down') {
         if (snap.running) void this.boot();
@@ -538,12 +574,25 @@ export class FleetSource implements CardSource {
       this.forgetGonePanes();
       this.publish();
       await this.afterChange(gen);
+      updated = this.fresh;
     } catch (err) {
       if (gen !== this.gen) return;
+      this.fresh = false;
       this.statusWarnings = [{ code: 'read-failed', text: `The board could not read the fleet: ${messageOf(err)}` }];
       this.publish();
     } finally {
       this.statusBusy = false;
+      for (const [done, needed] of this.writeReads) {
+        if (needed === sequence) done(updated && gen === this.gen);
+      }
+      if (this.writeReads.size) {
+        if (gen === this.gen && (this.mode === 'live' || this.mode === 'polling')) {
+          this.statusAgain = false;
+          void this.runStatus();
+          return;
+        }
+        for (const done of this.writeReads.keys()) done(false);
+      }
       if (gen === this.gen) {
         if (this.statusAgain) {
           this.statusAgain = false;
@@ -653,6 +702,59 @@ export class FleetSource implements CardSource {
     this.publish();
   }
 
+  refreshWrites(): void {
+    this.publish();
+    this.wantStatus(0,true);
+  }
+
+  writeCard(key: string, own?: string): Card | undefined {
+    const card = this.store.get(key);
+    if (!card) return undefined;
+    const live = this.withActions({ ...card, queue: { ...card.queue } }, own);
+    const facts = this.model.factsFor(card);
+    // The feed abbreviates paths for display. Only the server uses the raw directory.
+    if (facts) live.dir = rawDir(facts);
+    return live;
+  }
+
+  private withActions(card: Card, own?: string): Card {
+    const facts = this.model.factsFor(card);
+    if (facts) {
+      card.session = facts.pane.sessionId;
+      card.turn = facts.turn;
+    }
+    const fresh = this.fresh && (this.mode === 'live' || this.mode === 'polling');
+    const dir = facts ? rawDir(facts) : card.dir?.replace(/^~(?=\/|$)/, () => this.deps.home);
+    const dialog = facts?.dialog;
+    card.dialog = null;
+    if (dialog && typeof dialog === 'object' && !dialog.answered) {
+      // Only the detail reader can establish that the request is whole.
+      card.dialog = { fingerprint: dialog.fingerprint, kind: dialog.kind, openedAt: facts?.since ?? null,
+        answerable: false, why: 'Read the whole request first' };
+    }
+    this.deps.marks?.ledger.decorate(card, own);
+    if (!this.firstSeen.has(card.key)) this.firstSeen.set(card.key,this.deps.now());
+    const starting = facts?.state === null && !!this.deps.marks?.ledger.starting(card.key,this.firstSeen.get(card.key)!);
+    if (starting && !this.deps.marks?.ledger.blocked(card.key)) card.reason = 'starting';
+    if (card.pinned && facts && place(facts,this.deps.now()).row > 7) {
+      card.column = 'pinned';
+      card.group = null;
+    }
+    let directory = false;
+    if (dir && card.session && (card.harness === 'claude' || card.harness === 'codex')) {
+      try {
+        directory = statSync(dir).isDirectory();
+      } catch {
+        // A removed checkout disables only Fork.
+      }
+    }
+    card.actions = allowed(card, facts, fresh, this.deps.now(), directory, starting);
+    if (this.deps.marks?.ledger.blocked(card.key)) {
+      for (const name of Object.keys(card.actions) as (keyof Card['actions'])[]) card.actions[name] = card.reason;
+    }
+    return card;
+  }
+
   private cards(): Card[] {
     const cards = this.model.cards(this.deps.now());
     // One request per directory, with turn ends taking priority over a
@@ -683,7 +785,7 @@ export class FleetSource implements CardSource {
     for (const key of this.turns.keys()) if (!paths.has(key)) this.turns.delete(key);
     this.reviews.retain(new Set(paths.values()));
     for (const [dir, finished] of wanted) this.reviews.read(dir, finished);
-    return cards.map(card => this.reviews.apply(card, paths.get(card.key) ?? ''));
+    return cards.map(card => this.withActions(this.reviews.apply(card, paths.get(card.key) ?? '')));
   }
 
   reviewDetail(key: string): void {
@@ -742,6 +844,7 @@ export class FleetSource implements CardSource {
     for (const key of [...this.sent.keys()]) {
       if (keys.has(key)) continue;
       this.sent.delete(key);
+      this.firstSeen.delete(key);
       this.deps.marks?.forgetCard(key);
       this.store.remove(key);
     }

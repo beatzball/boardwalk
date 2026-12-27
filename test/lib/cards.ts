@@ -12,6 +12,12 @@ export function card(fields: Partial<Card> = {}): Card {
   const key = fields.key ?? `p-tst-${String(n).padStart(3, '0')}-a`;
   return {
     key,
+    pinned: false,
+    dialog: null,
+    actions: {},
+    queue: { count: 0, held: null },
+    problem: null,
+    session: null,
     origin: 'roost',
     pane: { roostId: key, id: `%${n}`, session: 'work', window: 0, index: n },
     name: `agent-${n}`,

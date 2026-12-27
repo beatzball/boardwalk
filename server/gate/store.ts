@@ -1,10 +1,11 @@
 /**
- * The board's store: browser sessions, one-time links, read marks and the audit log.
+ * The board's store: sessions, links, read marks, write ledger, pins and audit log.
  *
  * One `node:sqlite` file, `board.db`, under `ROOST_EXT_STATE` when roost
  * starts the board, or under `data/` in a checkout (plan section 4.3). It holds
  * only what nothing else records (AGENTS.md section 8). Deleting it loses no
- * agent and no conversation: each browser needs a new link and starts with fresh marks.
+ * agent and no conversation. Each browser needs a new link and starts with fresh marks.
+ * It also loses pending replies, pins and the IDs that prevent replay.
  *
  * Secrets are stored as SHA-256 hashes. Cookies, link tokens and write keys
  * are each 32 random bytes, so the hashes cannot be reversed, and
@@ -23,6 +24,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, statSync, type Stats } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Ledger } from '../drive/ledger.js';
 
 /** How long a one-time link works after it is printed. */
 export const LINK_TTL_MS = 15 * 60 * 1000;
@@ -99,7 +101,11 @@ function checkPath(path: string, stats: Stats, want: number, what: string): void
 }
 
 export class Store {
-  private constructor(private readonly db: DatabaseSync) {}
+  readonly ledger: Ledger;
+
+  private constructor(private readonly db: DatabaseSync) {
+    this.ledger = new Ledger(db);
+  }
 
   /**
    * Opens (or creates) `board.db` in `dir`, after checking both modes. Throws

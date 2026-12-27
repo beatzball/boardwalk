@@ -76,7 +76,20 @@ export interface CardReview {
   at: number;
 }
 
-export interface Card {
+export type Action = 'reply' | 'queue' | 'sendNow' | 'approve' | 'deny' | 'option' |
+  'stop' | 'close' | 'fork' | 'rename' | 'pin' | 'unpin';
+
+export interface DriveFields {
+  session: string | null;
+  pinned: boolean;
+  dialog: { fingerprint: string | null; kind: string | null; openedAt: number | null;
+    answerable: boolean; why: string | null } | null;
+  actions: Partial<Record<Action, string | null>>;
+  queue: { count: number; held: string | null };
+  problem: { id: string; action: Action; state: 'failed' | 'unsure'; reason: string; at: number } | null;
+}
+
+export interface Card extends DriveFields {
   key: string;
   origin: 'roost' | 'outside';
   /** `null` for a session outside roost. */

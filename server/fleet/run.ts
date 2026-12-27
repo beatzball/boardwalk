@@ -6,10 +6,11 @@
  * runs past its timeout, or prints past the cap, is killed and counts as
  * failed. Nothing here throws: the caller reads `outcome`.
  *
- * No shell is involved. Arguments go to the program as they are, so a pane
+ * Reads use no shell. Writes use a fixed launch barrier. Arguments go to the program as they are, so a pane
  * name or a cursor can never become a command.
  */
 import { spawn } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
 
 /** The card spec's cap on one call's output (section 3). */
 export const OUTPUT_CAP = 16 * 1024 * 1024;
@@ -62,6 +63,8 @@ export interface ChildOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   capBytes?: number;
+  /** Only a write waits for its durable process record. */
+  beforeRelease?: (pid: number) => void;
 }
 
 /**
@@ -75,9 +78,28 @@ export function runChild(file: string, args: string[], opts: ChildOptions): Prom
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(file, args, { env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      // Prove absence here. After release, even a matching error marker
+      // and exit code could have been printed by the verb itself.
+      if (opts.beforeRelease) {
+        accessSync(file, constants.X_OK);
+        if (!statSync(file).isFile()) {
+          resolve({ outcome: 'not-found', code: null, stdout: '', stderr: '' });
+          return;
+        }
+      }
+      // EOF before the complete line means the board died. Nothing supplied
+      // by a browser is parsed as shell code.
+      const barrier = [
+        'IFS= read -r go && [ "$go" = go ] || exit 125',
+        'exec "$@"',
+      ].join('\n');
+      child = opts.beforeRelease
+        ? spawn('/bin/sh', ['-c', barrier, 'board', file, ...args], {
+            env: opts.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
+          })
+        : spawn(file, args, { env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     } catch (err) {
-      resolve({ outcome: startFailure(err), code: null, stdout: '', stderr: String((err as Error).message ?? err) });
+      resolve({ outcome: startFailure(err), code: null, stdout: '', stderr: opts.beforeRelease ? '' : String((err as Error).message ?? err) });
       return;
     }
     const out: Buffer[] = [];
@@ -87,10 +109,29 @@ export function runChild(file: string, args: string[], opts: ChildOptions): Prom
     let killed: Outcome | null = null;
     let settled = false;
 
+    let draining: Promise<void> | undefined;
+    let released = false;
+
+    // A helper can ignore TERM and close its pipes after the leader exits.
+    // Keep the pane's slot until the group disappears or escalation runs.
+    const stopWrite = async (pid: number) => {
+      try {
+        process.kill(-pid, 'SIGTERM');
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          process.kill(-pid, 0);
+        }
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // Never signal a number again once the group is gone.
+      }
+    };
     const kill = (why: Outcome) => {
-      if (killed) return;
+      if (killed || settled) return;
       killed = why;
-      killGroup(child.pid);
+      if (opts.beforeRelease && child.pid) draining = stopWrite(child.pid);
+      else killGroup(child.pid);
     };
     const timer = setTimeout(() => kill('timeout'), opts.timeoutMs);
 
@@ -113,11 +154,25 @@ export function runChild(file: string, args: string[], opts: ChildOptions): Prom
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(r);
+      if (draining) void draining.then(() => resolve(r));
+      else resolve(r);
     };
+    if (opts.beforeRelease && child.pid) {
+      // An input error can arrive after exec. It says nothing about what
+      // roost did, and must not replace the outcome or interrupt cleanup.
+      child.stdin!.on('error', () => {});
+      try {
+        opts.beforeRelease(child.pid);
+        released = true;
+        child.stdin!.end('go\n');
+      } catch {
+        child.stdin!.destroy();
+        kill(released ? 'exit' : 'error');
+      }
+    }
     child.on('error', (err) => {
       clearTimeout(timer);
-      finish({ outcome: startFailure(err), code: null, stdout: '', stderr: String(err.message) });
+      finish({ outcome: released ? 'exit' : startFailure(err), code: null, stdout: '', stderr: opts.beforeRelease ? '' : String(err.message) });
     });
     // `close`, not `exit`: it waits for stdout to end, so nothing printed
     // just before the exit is lost.
