@@ -32,7 +32,7 @@ and asked about like any other extension.
 | Subagents and background work | roost's subagent count and background-work badge; subagent records beside the transcript | roost R5 |
 | Context, API errors, an expired login | transcript `usage`, `isApiErrorMessage`, `error` fields | transcripts |
 | Send a prompt | `roost send --from board:<session>`; a board queue that sends one item when the pane is `done` or `idle` | roost R6 |
-| Stop | `roost answer --key escape` | roost R3 |
+| Stop | `roost interrupt`, not built yet: `roost answer` refuses a working pane (corrected 2026-12-27) | roost R10 |
 | Approve, deny, answer a question or another dialog | `roost answer` with `--expect`. An MCP form and a folder-trust dialog also badge the pane `blocked`; the board shows them and never types into them | roost R3; roost #106 (0.14.3); R4's trust watcher (0.15.0) |
 | Close | close macro, wait for the turn, then `roost close`; hold when the tree has uncommitted changes or a worktree is left | roost R8 |
 | Resume, fork, attach | `roost spawn` (and `roost revive` after a crash) | roost |
@@ -227,6 +227,12 @@ against a throwaway roost server with two fake agents; the gate refuses
 `curl` with a forged `Origin` and no cookie.
 
 ### Phase 2: drive
+
+Designed 2026-12-27 in `docs/airig/specs/2026-12-26-phase2-drive-design.md`.
+Where that spec and this section differ, the spec wins. The main changes:
+approving always needs a press and hold; review comments move to Phase 5; the
+close macro moves to Phase 3; Fork replaces resume; a board that may write is
+started outside roost; and roost needs new guards first (R10 to R15 there).
 
 Reply (`roost send`, with the board queue sending one item per turn when the
 pane is `done` or `idle`), stop (`roost answer --key escape`), approve, deny,
