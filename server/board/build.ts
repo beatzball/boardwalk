@@ -293,6 +293,12 @@ export function paneCard(f: PaneFacts, nowMs: number, home: string, project: str
   const cardPane: CardPane = { roostId: pane.roostId, id: pane.id, session: pane.session, window: pane.window, index: pane.index };
   return {
     key: paneKey(pane),
+    pinned: false,
+    dialog: null,
+    actions: {},
+    queue: { count: 0, held: null },
+    problem: null,
+    session: pane.sessionId,
     origin: 'roost',
     pane: cardPane,
     name: s?.title ?? givenName(pane, harness) ?? pane.windowName ?? (dir ? basename(dir) : ''),
@@ -371,6 +377,12 @@ export function diedCard(base: Card, reason: string, at: number): Card {
 export function closedLineCard(key: string, paneId: string, at: number, turn: number | null): Card {
   return {
     key,
+    pinned: false,
+    dialog: null,
+    actions: {},
+    queue: { count: 0, held: null },
+    problem: null,
+    session: null,
     origin: 'roost',
     pane: { roostId: null, id: paneId, session: '', window: 0, index: 0 },
     name: '',
@@ -400,6 +412,12 @@ export function closedLineCard(key: string, paneId: string, at: number, turn: nu
 export function outsideCard(o: OutsideSession, home: string, project: string | null): Card {
   return {
     key: `s:${o.sessionId}`,
+    pinned: false,
+    dialog: null,
+    actions: {},
+    queue: { count: 0, held: null },
+    problem: null,
+    session: o.sessionId,
     origin: 'outside',
     pane: null,
     name: o.name ?? (o.cwd ? basename(o.cwd) : ''),

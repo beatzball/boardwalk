@@ -6,7 +6,7 @@
  * runs past its timeout, or prints past the cap, is killed and counts as
  * failed. Nothing here throws: the caller reads `outcome`.
  *
- * No shell is involved. Arguments go to the program as they are, so a pane
+ * Reads use no shell. Writes use a fixed launch barrier. Arguments go to the program as they are, so a pane
  * name or a cursor can never become a command.
  */
 import { spawn } from 'node:child_process';
@@ -62,6 +62,8 @@ export interface ChildOptions {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   capBytes?: number;
+  /** Only a write waits for its durable process record. */
+  beforeRelease?: (pid: number) => void;
 }
 
 /**
@@ -75,9 +77,20 @@ export function runChild(file: string, args: string[], opts: ChildOptions): Prom
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(file, args, { env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      // EOF before the complete line means the board died. Nothing supplied
+      // by a browser is parsed as shell code.
+      const barrier = [
+        'IFS= read -r go && [ "$go" = go ] || exit 125',
+        '[ -f "$1" ] && [ -x "$1" ] || { echo unavailable; exit 127; }',
+        'exec "$@"',
+      ].join('\n');
+      child = opts.beforeRelease
+        ? spawn('/bin/sh', ['-c', barrier, 'board', file, ...args], {
+            env: opts.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
+          })
+        : spawn(file, args, { env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     } catch (err) {
-      resolve({ outcome: startFailure(err), code: null, stdout: '', stderr: String((err as Error).message ?? err) });
+      resolve({ outcome: startFailure(err), code: null, stdout: '', stderr: opts.beforeRelease ? '' : String((err as Error).message ?? err) });
       return;
     }
     const out: Buffer[] = [];
@@ -87,10 +100,21 @@ export function runChild(file: string, args: string[], opts: ChildOptions): Prom
     let killed: Outcome | null = null;
     let settled = false;
 
+    let escalation: NodeJS.Timeout | undefined;
+    let expiredGroup: number | undefined;
     const kill = (why: Outcome) => {
       if (killed) return;
       killed = why;
-      killGroup(child.pid);
+      if (opts.beforeRelease && child.pid) {
+        const pid = child.pid;
+        killGroup(pid, 'SIGTERM');
+        expiredGroup = pid;
+        escalation = setTimeout(() => {
+          // The leader can exit on TERM while a helper ignores it and keeps
+          // a pipe open. Its group is still ours, the positive PID may not be.
+          try { process.kill(-pid,'SIGKILL'); } catch { /* Already gone. */ }
+        }, 5000);
+      } else killGroup(child.pid);
     };
     const timer = setTimeout(() => kill('timeout'), opts.timeoutMs);
 
@@ -113,11 +137,25 @@ export function runChild(file: string, args: string[], opts: ChildOptions): Prom
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (expiredGroup) {
+        try { process.kill(-expiredGroup,0); }
+        catch { clearTimeout(escalation); }
+      }
       resolve(r);
     };
+    if (opts.beforeRelease && child.pid) {
+      child.stdin!.on('error', () => kill('error'));
+      try {
+        opts.beforeRelease(child.pid);
+        child.stdin!.end('go\n');
+      } catch {
+        child.stdin!.destroy();
+        kill('error');
+      }
+    }
     child.on('error', (err) => {
       clearTimeout(timer);
-      finish({ outcome: startFailure(err), code: null, stdout: '', stderr: String(err.message) });
+      finish({ outcome: startFailure(err), code: null, stdout: '', stderr: opts.beforeRelease ? '' : String(err.message) });
     });
     // `close`, not `exit`: it waits for stdout to end, so nothing printed
     // just before the exit is lost.
@@ -125,7 +163,11 @@ export function runChild(file: string, args: string[], opts: ChildOptions): Prom
       const stdout = Buffer.concat(out).toString('utf8');
       const stderr = Buffer.concat(errs).toString('utf8');
       if (killed) finish({ outcome: killed, code, stdout: '', stderr });
-      else finish({ outcome: code === 0 ? 'ok' : 'exit', code, stdout, stderr });
+      // An arbitrary exit 127 from inside roost can follow delivery. Only
+      // the barrier's refusal is evidence that exec was never attempted.
+      else if (opts.beforeRelease && code === 127 && stdout === 'unavailable\n') {
+        finish({ outcome: 'not-found', code, stdout: '', stderr: '' });
+      } else finish({ outcome: code === 0 ? 'ok' : 'exit', code, stdout, stderr });
     });
   });
 }

@@ -19,6 +19,7 @@ import { setDetailLoader } from '../../board/page-detail.js';
 import { setGraphLoader } from '../../graph/page-data.js';
 import { detailDeps } from '../board/detail-deps.js';
 import { readCardDetail } from '../board/detail.js';
+import { startDriver } from '../drive/driver.js';
 import { boardStore } from './request-gate.js';
 import { createFleetSource } from '../board/fleet-source.js';
 import { cardSource, MODEL, setCardSource } from '../board/source.js';
@@ -28,6 +29,7 @@ import { GraphSource, setGraphSource } from '../graph/source.js';
 export default function serveBoard(nitroApp: NitroApp) {
   const fleet = createFleetSource({ marks: boardStore });
   setCardSource(fleet);
+  startDriver(key => fleet.writeCard(key), () => fleet.refreshWrites());
   fleet.start();
   const graph = new GraphSource(fleet, () => fleet.graphBoot());
   setGraphSource(graph);

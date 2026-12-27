@@ -20,6 +20,8 @@
  * summary (server/transcript/) and git (project.ts). A failed read keeps the
  * last good value and adds a warning; nothing here throws into a request.
  */
+import { statSync } from 'node:fs';
+import { allowed } from '../drive/rules.js';
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import type { Card, Warning } from '../../board/card.js';
@@ -104,6 +106,8 @@ export class FleetSource implements CardSource {
   private readonly store = new MemorySource();
   private readonly projects: ProjectNames;
   private model: FleetModel;
+  private fresh = false;
+  private readonly firstSeen = new Map<string,number>();
   private mode: Mode = 'new';
   /** Bumped at every start and stop; a read that finishes under an older one is dropped. */
   private gen = 0;
@@ -166,7 +170,7 @@ export class FleetSource implements CardSource {
 
   private readonly readers = new Map<string, Set<(change: BoardChange) => void>>();
 
-  /** Private to the store. The feed never carries an agent session ID or cursor.
+  /** Private to the store. The feed never carries a read cursor.
    * A running turn with no earlier end has the same baseline as a fresh pane.
    */
   private endOf(card: Card): string {
@@ -353,6 +357,7 @@ export class FleetSource implements CardSource {
     try {
       const snap = await this.deps.reader.read();
       if (gen !== this.gen) return;
+      this.fresh = snap.ok && snap.running;
       this.statusWarnings = snap.warnings;
       this.eventWarnings = [];
       if (snap.warnings.some((w) => w.code === 'roost-unset')) {
@@ -391,6 +396,7 @@ export class FleetSource implements CardSource {
       this.wantStatus(this.everyMs());
     } catch (err) {
       if (gen !== this.gen) return;
+      this.fresh = false;
       this.statusWarnings = [{ code: 'read-failed', text: `The board could not read the fleet: ${messageOf(err)}` }];
       this.mode = 'down';
       this.rebuild();
@@ -443,6 +449,10 @@ export class FleetSource implements CardSource {
 
   private onLine(e: RoostEvent, gen: number): void {
     this.cursor = e.cursor;
+    if (e.event === 'closed' && e.server === this.model.server) {
+      const pane = this.model.factsOf(e.pane)?.pane.roostId;
+      if (pane) this.deps.marks?.ledger.pin(pane,false);
+    }
     const r = this.model.applyEvent(e, this.deps.now());
     if (r.newServer) {
       void this.boot();
@@ -524,6 +534,7 @@ export class FleetSource implements CardSource {
     try {
       const snap = await this.deps.reader.read();
       if (gen !== this.gen) return;
+      this.fresh = snap.ok && snap.running;
       this.statusWarnings = snap.warnings;
       if (this.mode === 'down') {
         if (snap.running) void this.boot();
@@ -540,6 +551,7 @@ export class FleetSource implements CardSource {
       await this.afterChange(gen);
     } catch (err) {
       if (gen !== this.gen) return;
+      this.fresh = false;
       this.statusWarnings = [{ code: 'read-failed', text: `The board could not read the fleet: ${messageOf(err)}` }];
       this.publish();
     } finally {
@@ -653,6 +665,56 @@ export class FleetSource implements CardSource {
     this.publish();
   }
 
+  refreshWrites(): void {
+    this.publish();
+    this.wantStatus(0,true);
+  }
+
+  writeCard(key: string): Card | undefined {
+    const card = this.store.get(key);
+    if (!card) return undefined;
+    const live = this.withActions({ ...card, queue: { ...card.queue } });
+    const facts = this.model.factsFor(card);
+    // The feed abbreviates paths for display. Only the server uses the raw directory.
+    if (facts) live.dir = rawDir(facts);
+    return live;
+  }
+
+  private withActions(card: Card): Card {
+    const facts = this.model.factsFor(card);
+    if (facts) {
+      card.session = facts.pane.sessionId;
+      card.turn = facts.turn;
+    }
+    const fresh = this.fresh && (this.mode === 'live' || this.mode === 'polling');
+    const dir = facts ? rawDir(facts) : card.dir?.replace(/^~(?=\/|$)/, () => this.deps.home);
+    const dialog = facts?.dialog;
+    card.dialog = null;
+    if (dialog && typeof dialog === 'object' && !dialog.answered) {
+      // Only the detail reader can establish that the request is whole.
+      card.dialog = { fingerprint: dialog.fingerprint, kind: dialog.kind, openedAt: facts?.since ?? null,
+        answerable: false, why: 'Read the whole request first' };
+    }
+    this.deps.marks?.ledger.decorate(card);
+    if (!this.firstSeen.has(card.key)) this.firstSeen.set(card.key,this.deps.now());
+    const starting = facts?.state === null && !!this.deps.marks?.ledger.starting(card.key,this.firstSeen.get(card.key)!);
+    if (starting) card.reason = 'starting';
+    if (card.pinned && facts && place(facts,this.deps.now()).row > 7) {
+      card.column = 'pinned';
+      card.group = null;
+    }
+    let directory = false;
+    if (dir && card.session && (card.harness === 'claude' || card.harness === 'codex')) {
+      try {
+        directory = statSync(dir).isDirectory();
+      } catch {
+        // A removed checkout disables only Fork.
+      }
+    }
+    card.actions = allowed(card, facts, fresh, this.deps.now(), directory, starting);
+    return card;
+  }
+
   private cards(): Card[] {
     const cards = this.model.cards(this.deps.now());
     // One request per directory, with turn ends taking priority over a
@@ -683,7 +745,7 @@ export class FleetSource implements CardSource {
     for (const key of this.turns.keys()) if (!paths.has(key)) this.turns.delete(key);
     this.reviews.retain(new Set(paths.values()));
     for (const [dir, finished] of wanted) this.reviews.read(dir, finished);
-    return cards.map(card => this.reviews.apply(card, paths.get(card.key) ?? ''));
+    return cards.map(card => this.withActions(this.reviews.apply(card, paths.get(card.key) ?? '')));
   }
 
   reviewDetail(key: string): void {
@@ -742,6 +804,7 @@ export class FleetSource implements CardSource {
     for (const key of [...this.sent.keys()]) {
       if (keys.has(key)) continue;
       this.sent.delete(key);
+      this.firstSeen.delete(key);
       this.deps.marks?.forgetCard(key);
       this.store.remove(key);
     }
